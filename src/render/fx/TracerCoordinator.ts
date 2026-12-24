@@ -12,12 +12,15 @@ type TracerOriginProvider = (event: WeaponFiredEvent) => Vec3 | null;
 
 export class TracerCoordinator {
   private readonly tracer: Tracer;
+  private readonly onPath?: (id: string, from: Vec3, to: Vec3) => void;
   private readonly originProvider: TracerOriginProvider | null;
   private readonly pendingByShooter = new Map<string, PendingShot>();
   private readonly unsubscribers: Array<() => void>;
 
-  constructor(events: EventBus, tracer: Tracer, originProvider: TracerOriginProvider | null = null) {
+  constructor(events: EventBus, tracer: Tracer, originProvider: TracerOriginProvider | null = null,
+    onPath?: (id: string, from: Vec3, to: Vec3) => void) {
     this.tracer = tracer;
+    this.onPath = onPath;
     this.originProvider = originProvider;
     this.unsubscribers = [
       events.on("weaponFired", this.onWeaponFired),
@@ -41,11 +44,13 @@ export class TracerCoordinator {
     queueMicrotask(() => {
       if (this.pendingByShooter.get(event.entityId) !== pending) return;
       this.pendingByShooter.delete(event.entityId);
-      this.tracer.spawn(pending.origin, {
+      const to = {
         x: pending.origin.x + pending.direction.x * pending.range,
         y: pending.origin.y + pending.direction.y * pending.range,
         z: pending.origin.z + pending.direction.z * pending.range,
-      });
+      };
+      this.tracer.spawn(pending.origin, to);
+      this.onPath?.(event.entityId, pending.origin, to);
     });
   };
 
@@ -54,5 +59,6 @@ export class TracerCoordinator {
     if (!pending) return;
     this.pendingByShooter.delete(hit.shooterId);
     this.tracer.spawn(pending.origin, hit.point);
+    this.onPath?.(hit.shooterId, pending.origin, hit.point);
   };
 }

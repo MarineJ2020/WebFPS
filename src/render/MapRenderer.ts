@@ -1,9 +1,11 @@
 import * as THREE from "three";
+import { RangeSurfaces } from "./RangeSurfaces";
 import type { MapDefinition, MapVolume } from "../data/maps/MapDefinition";
 import { VOLUME_COLOR } from "../data/maps/MapDefinition";
 
 export class MapSceneController {
   private readonly scene: THREE.Scene;
+  private readonly surfaces = new RangeSurfaces();
   private readonly meshes: THREE.Mesh[] = [];
 
   constructor(scene: THREE.Scene) {
@@ -14,6 +16,7 @@ export class MapSceneController {
     this.clear();
     for (const volume of map.volumes) {
       const mesh = buildVolumeMesh(volume);
+      if (map.surfaceStyle === "range") this.surfaces.apply(mesh, volume);
       this.meshes.push(mesh);
       this.scene.add(mesh);
     }
@@ -33,6 +36,7 @@ export class MapSceneController {
       else material.dispose();
     }
     this.meshes.length = 0;
+    this.surfaces.dispose();
   }
 }
 
@@ -54,6 +58,9 @@ export function buildVolumeMesh(volume: MapVolume): THREE.Mesh {
     envMapIntensity: 1.35,
   });
   const mesh = new THREE.Mesh(geometry, material);
+  mesh.userData.surface = volume.kind === "cover" || volume.kind === "ramp" ? "metal" : "concrete";
+  mesh.receiveShadow = true;
+  mesh.castShadow = volume.kind !== "floor";
   mesh.position.set(volume.position.x, volume.position.y, volume.position.z);
   if (volume.rotation) {
     mesh.quaternion.set(
@@ -63,5 +70,6 @@ export function buildVolumeMesh(volume: MapVolume): THREE.Mesh {
       volume.rotation.w,
     );
   }
+  mesh.updateMatrixWorld();
   return mesh;
 }

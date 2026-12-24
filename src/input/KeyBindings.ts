@@ -3,6 +3,8 @@ export type InputAction =
   | "moveBack"
   | "moveLeft"
   | "moveRight"
+  | "sprint"
+  | "crouch"
   | "jump"
   | "reload"
   | "switchFireMode";
@@ -12,6 +14,8 @@ export const ALL_INPUT_ACTIONS: InputAction[] = [
   "moveBack",
   "moveLeft",
   "moveRight",
+  "sprint",
+  "crouch",
   "jump",
   "reload",
   "switchFireMode",
@@ -22,6 +26,8 @@ const DEFAULT_BINDINGS: Record<InputAction, string> = {
   moveBack: "KeyS",
   moveLeft: "KeyA",
   moveRight: "KeyD",
+  sprint: "ShiftLeft",
+  crouch: "KeyC",
   jump: "Space",
   reload: "KeyR",
   switchFireMode: "KeyB",

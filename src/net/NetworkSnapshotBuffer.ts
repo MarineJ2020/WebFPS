@@ -67,6 +67,7 @@ function interpolateCharacters(
         y: lerp(prev.position.y, next.position.y, t),
         z: lerp(prev.position.z, next.position.z, t),
       },
+      crouch: lerp(prev.crouch ?? 0, next.crouch ?? 0, t),
       yaw: lerpAngle(prev.yaw, next.yaw, t),
       pitch: lerp(prev.pitch, next.pitch, t),
     };

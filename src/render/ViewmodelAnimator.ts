@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { buildWeaponClips, type WeaponClipName } from "./WeaponAnimationClips";
 
-const CROSSFADE_SECONDS = 0.145;
+const CROSSFADE_SECONDS = .085;
 const AMBIENT_MIN_DELAY = 4;
 const AMBIENT_MAX_DELAY = 10;
 
@@ -30,10 +30,27 @@ export class ViewmodelAnimator {
     ) as Record<WeaponClipName, THREE.AnimationAction>;
 
     this.mixer.addEventListener("finished", this.onActionFinished);
-    this.enterIdle();
+    this.reset();
   }
 
-  update(dt: number): void {
+  reset(): void {
+    this.mixer.stopAllAction();
+    this.readyPlayedOnce = false;
+    this.activeOneShot = null;
+    this.magazineEmpty = false;
+    this.enterIdle();
+    this.mixer.update(0);
+  }
+
+  update(dt: number, busy = false): void {
+    if (busy) {
+      this.ambientCooldown = AMBIENT_MIN_DELAY;
+      if (this.activeOneShot === "ambient") {
+        this.actions.ambient.fadeOut(CROSSFADE_SECONDS);
+        this.activeOneShot = null;
+        this.enterIdle();
+      }
+    }
     this.mixer.update(dt);
 
     if (this.idling && !this.magazineEmpty) {
@@ -49,8 +66,10 @@ export class ViewmodelAnimator {
     this.playOnce(isLastRound ? "firelast" : "fire");
   }
 
-  playReload(isEmpty: boolean): void {
-    this.playOnce(isEmpty ? "reloadB" : "reloadA");
+  playReload(isEmpty: boolean, elapsed = 0): void {
+    const name = isEmpty ? "reloadB" : "reloadA";
+    this.playOnce(name);
+    this.actions[name].time = elapsed;
   }
 
   /** Suppresses the ambient idle fidget and keeps the slide/bolt held back once the mag is dry. */
@@ -71,10 +90,11 @@ export class ViewmodelAnimator {
       ready.reset();
       ready.setLoop(THREE.LoopOnce, 1);
       ready.clampWhenFinished = true;
-      ready.fadeIn(CROSSFADE_SECONDS).play();
+      ready.setEffectiveWeight(1).play();
     } else {
       // Already sitting at its clamped final frame from the first play-through - just restore
       // its blend weight rather than replaying the draw motion from the start every time.
+      ready.enabled = true;
       ready.fadeIn(CROSSFADE_SECONDS);
     }
   }
@@ -97,13 +117,14 @@ export class ViewmodelAnimator {
       return;
     }
 
+    const fade = name.startsWith("fire") ? .022 : CROSSFADE_SECONDS;
     for (const other of Object.values(this.actions)) {
-      if (other !== action) other.fadeOut(CROSSFADE_SECONDS);
+      if (other !== action && other.enabled && other.isScheduled()) other.fadeOut(fade);
     }
     action.reset();
     action.setLoop(THREE.LoopOnce, 1);
     action.clampWhenFinished = true;
-    action.fadeIn(CROSSFADE_SECONDS).play();
+    action.fadeIn(fade).play();
     this.activeOneShot = name;
   }
 
@@ -112,6 +133,7 @@ export class ViewmodelAnimator {
     if (event.action !== this.actions[this.activeOneShot as WeaponClipName]) return;
     this.activeOneShot = null;
     if (event.action === this.actions.firelast && this.magazineEmpty) return;
+    event.action.fadeOut(CROSSFADE_SECONDS);
     this.enterIdle();
   };
 }

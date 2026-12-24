@@ -13,11 +13,16 @@ export class InputManager {
   private pendingReload = false;
   private pendingSwitchFireMode = false;
   private fireHeld = false;
+  private pendingFire = false;
+  private aimHeld = false;
   private pointerLockEnabled = true;
+  private canvasControls = false;
   sensitivity = DEFAULT_MOUSE_SENSITIVITY;
 
   constructor(lockTarget: HTMLElement) {
     this.lockTarget = lockTarget;
+    window.addEventListener("blur", this.release);
+    this.lockTarget.addEventListener("contextmenu", this.onContext);
     this.lockTarget.addEventListener("click", this.onClickRequestLock);
     document.addEventListener("pointerlockchange", this.onPointerLockChange);
     document.addEventListener("keydown", this.onKeyDown);
@@ -28,6 +33,11 @@ export class InputManager {
 
   get isPointerLocked(): boolean {
     return document.pointerLockElement === this.lockTarget;
+  }
+
+  /** Presentation may preview look input between fixed steps, without consuming it. */
+  get pendingLook(): { yaw: number; pitch: number } {
+    return { yaw: this.pendingYawDelta, pitch: this.pendingPitchDelta };
   }
 
   consumeCommand(): PlayerCommand {
@@ -46,8 +56,11 @@ export class InputManager {
     command.pitchDelta = this.pendingPitchDelta;
     command.jumpRequested = this.pendingJump;
 
-    const locked = this.isPointerLocked;
-    command.fireHeld = locked && this.fireHeld;
+    const locked = this.isPointerLocked || this.canvasControls;
+    command.fireHeld = locked && (this.fireHeld || this.pendingFire);
+    command.aimHeld = locked && this.aimHeld;
+    command.crouchHeld = this.heldCodes.has(KeyBindings.get("crouch"));
+    command.sprintHeld = this.heldCodes.has(KeyBindings.get("sprint"));
     command.reloadRequested = locked && this.pendingReload;
     command.switchFireModeRequested = locked && this.pendingSwitchFireMode;
 
@@ -59,14 +72,17 @@ export class InputManager {
   setPointerLockEnabled(enabled: boolean): void {
     this.pointerLockEnabled = enabled;
     if (!enabled) {
+      this.canvasControls = false;
+      this.lockTarget.removeEventListener("mousemove", this.onMouseMove);
       if (this.isPointerLocked) document.exitPointerLock();
-      this.heldCodes.clear();
-      this.fireHeld = false;
-      this.clearPendingInput();
+      this.release();
     }
   }
 
   dispose(): void {
+    this.setPointerLockEnabled(false);
+    window.removeEventListener("blur", this.release);
+    this.lockTarget.removeEventListener("contextmenu", this.onContext);
     this.lockTarget.removeEventListener("click", this.onClickRequestLock);
     document.removeEventListener("pointerlockchange", this.onPointerLockChange);
     document.removeEventListener("keydown", this.onKeyDown);
@@ -76,9 +92,22 @@ export class InputManager {
     document.removeEventListener("mousemove", this.onMouseMove);
   }
 
-  private onClickRequestLock = (): void => {
-    if (!this.pointerLockEnabled) return;
-    this.lockTarget.requestPointerLock();
+  private onClickRequestLock = async (): Promise<void> => {
+    if (!this.pointerLockEnabled || this.isPointerLocked || this.canvasControls) return;
+    try {
+      if (this.lockTarget.requestPointerLock) {
+        await this.lockTarget.requestPointerLock();
+        return;
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException) || !["UnknownError", "NotSupportedError"].includes(error.name)) return;
+    }
+    // Some embedded browsers have no pointer lock. Accept only on-canvas
+    // movement and clicks there, without capturing the cursor.
+    if (this.pointerLockEnabled) {
+      this.canvasControls = true;
+      this.lockTarget.addEventListener("mousemove", this.onMouseMove);
+    }
   };
 
   private onPointerLockChange = (): void => {
@@ -86,8 +115,18 @@ export class InputManager {
       document.addEventListener("mousemove", this.onMouseMove);
     } else {
       document.removeEventListener("mousemove", this.onMouseMove);
-      this.fireHeld = false;
+      this.release();
     }
+  };
+
+  private release = (): void => {
+    this.heldCodes.clear();
+    this.fireHeld = this.aimHeld = false;
+    this.clearPendingInput();
+  };
+
+  private onContext = (event: Event): void => {
+    if (this.pointerLockEnabled) event.preventDefault();
   };
 
   private onMouseMove = (event: MouseEvent): void => {
@@ -98,12 +137,15 @@ export class InputManager {
 
   private onMouseDown = (event: MouseEvent): void => {
     if (!this.pointerLockEnabled) return;
-    if (event.button === FIRE_BUTTON) this.fireHeld = true;
+    if (!this.isPointerLocked && !(this.canvasControls && event.target === this.lockTarget)) return;
+    if (event.button === FIRE_BUTTON) this.pendingFire = this.fireHeld = true;
+    if (event.button === 2) this.aimHeld = true;
   };
 
   private onMouseUp = (event: MouseEvent): void => {
     if (!this.pointerLockEnabled) return;
     if (event.button === FIRE_BUTTON) this.fireHeld = false;
+    if (event.button === 2) this.aimHeld = false;
   };
 
   private onKeyDown = (event: KeyboardEvent): void => {
@@ -126,6 +168,7 @@ export class InputManager {
   private clearPendingInput(): void {
     this.pendingYawDelta = 0;
     this.pendingPitchDelta = 0;
+    this.pendingFire = false;
     this.pendingJump = false;
     this.pendingReload = false;
     this.pendingSwitchFireMode = false;

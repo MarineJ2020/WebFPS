@@ -9,6 +9,8 @@ export interface PauseMenuActions {
 
 export class PauseMenu {
   private readonly root: HTMLDivElement;
+  private readonly restart: HTMLButtonElement;
+  private readonly title: HTMLHeadingElement;
   private actions: PauseMenuActions | null = null;
 
   constructor(container: HTMLElement) {
@@ -19,14 +21,14 @@ export class PauseMenu {
     const panel = createPanel("pause-menu-panel");
     this.root.appendChild(panel);
 
-    const title = document.createElement("h2");
-    title.textContent = "Paused";
-    panel.appendChild(title);
+    this.title = document.createElement("h2");
+    panel.appendChild(this.title);
 
     const actions = document.createElement("div");
     actions.className = "menu-actions";
     actions.appendChild(createButton("Resume", () => this.actions?.onResume(), "primary"));
-    actions.appendChild(createButton("Restart", () => this.actions?.onRestart()));
+    this.restart = createButton("Restart", () => this.actions?.onRestart());
+    actions.appendChild(this.restart);
     actions.appendChild(createButton("Settings", () => this.actions?.onOpenSettings()));
     actions.appendChild(createButton("Main Menu", () => this.actions?.onMainMenu()));
     panel.appendChild(actions);
@@ -38,7 +40,9 @@ export class PauseMenu {
     this.actions = actions;
   }
 
-  show(): void {
+  show(online = false): void {
+    this.title.textContent = online ? "Match in progress" : "Paused";
+    this.restart.style.display = online ? "none" : "";
     this.root.style.display = "flex";
   }
 

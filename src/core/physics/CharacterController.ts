@@ -22,8 +22,13 @@ export class CharacterController {
   private readonly controller: RAPIER.KinematicCharacterController;
   private readonly centerOffsetY: number;
   private grounded = false;
+  private readonly world: RAPIER.World;
+  private readonly radius: number;
+  private drop = 0;
 
   constructor(physics: PhysicsWorld, options: CharacterControllerOptions) {
+    this.world = physics.world;
+    this.radius = options.radius;
     this.centerOffsetY = options.halfHeight + options.radius;
 
     this.body = physics.world.createRigidBody(
@@ -46,6 +51,27 @@ export class CharacterController {
       true,
     );
     this.controller.enableSnapToGround(options.snapToGroundDistance);
+  }
+
+  // Keep the body origin fixed relative to the feet. Only the capsule shrinks.
+  setDrop(drop: number): void {
+    if (this.drop === drop) return;
+    this.drop = drop;
+    this.collider.setHalfHeight(this.centerOffsetY - this.radius - drop / 2);
+    this.collider.setTranslationWrtParent({ x: 0, y: -drop / 2, z: 0 });
+    // Rapier normally propagates the local offset at the next physics step.
+    // Movement queries run earlier, so give them the matching world center now.
+    const center = this.body.translation();
+    center.y -= drop / 2;
+    this.collider.setTranslation(center);
+  }
+
+  canStand(): boolean {
+    if (!this.drop) return true;
+    const top = this.body.translation();
+    top.y += this.centerOffsetY - this.radius - this.drop / 2;
+    return !this.world.intersectionWithShape(top, { x: 0, y: 0, z: 0, w: 1 },
+      new RAPIER.Capsule(this.drop / 2, this.radius), undefined, undefined, this.collider);
   }
 
   get isGrounded(): boolean {

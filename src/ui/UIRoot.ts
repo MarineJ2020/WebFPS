@@ -10,8 +10,10 @@ import { MainMenu, type MainMenuActions } from "./menus/MainMenu";
 import { OnlineLobbyMenu, type OnlineLobbyActions } from "./menus/OnlineLobbyMenu";
 import { PauseMenu, type PauseMenuActions } from "./menus/PauseMenu";
 import { SettingsMenu } from "./menus/SettingsMenu";
+import { SoloResults } from "./menus/SoloResults";
 
 export class UIRoot {
+  readonly soloResults: SoloResults;
   readonly hud: HUD;
   readonly matchFlowOverlay: MatchFlowOverlay;
   readonly scoreboard: Scoreboard;
@@ -24,6 +26,7 @@ export class UIRoot {
   private readonly loadingOverlay: LoadingOverlay;
 
   constructor(container: HTMLElement, settingsStore: SettingsStore) {
+    this.soloResults = new SoloResults(container);
     this.hud = new HUD(container);
     this.matchFlowOverlay = new MatchFlowOverlay(container);
     this.scoreboard = new Scoreboard(container);
@@ -60,7 +63,8 @@ export class UIRoot {
     this.deathScreen.setActions(actions);
   }
 
-  showMode(mode: GameModeState): void {
+  showMode(mode: GameModeState, online = false): void {
+    this.soloResults.hide();
     this.settingsMenu.hide();
     this.hud.setVisible(mode === "playing" || mode === "paused");
     if (mode !== "playing" && mode !== "dead") this.matchFlowOverlay.setVisible(false);
@@ -85,10 +89,10 @@ export class UIRoot {
         this.onlineLobbyMenu.show();
         break;
       case "paused":
-        this.pauseMenu.show();
+        this.pauseMenu.show(online);
         break;
       case "dead":
-        this.deathScreen.show();
+        this.deathScreen.show(online);
         break;
       case "editing":
       case "playing":

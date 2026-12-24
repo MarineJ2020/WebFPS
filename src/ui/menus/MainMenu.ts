@@ -1,9 +1,13 @@
 import { createButton, createPanel } from "../components/NativeControls";
+import type { MapDefinition } from "../../data/maps/MapDefinition";
+import { DEFAULT_SOLO_RULES, type SoloMatchRules } from "../../core/gamemode/SoloMatch";
+import { createMapBriefing } from "../components/MapBriefing";
 
 export interface MenuLevelOption {
   id: string;
   name: string;
   source: "built-in" | "folder" | "import";
+  map: MapDefinition;
 }
 
 export interface MenuProfileView {
@@ -22,7 +26,7 @@ export interface MenuProfileView {
 }
 
 export interface MainMenuActions {
-  onStartGame: () => void;
+  onStartGame: (rules: SoloMatchRules) => void;
   onSelectLevel: (levelId: string) => void;
   onImportLevel: (json: string, fileName: string) => void;
   onSignInGoogle: () => void;
@@ -50,6 +54,14 @@ export class MainMenu {
   private readonly signOutButton: HTMLButtonElement;
   private readonly uploadAvatarButton: HTMLButtonElement;
   private actions: MainMenuActions | null = null;
+  private readonly preview = document.createElement("div");
+  private readonly mapName = document.createElement("h2");
+  private readonly mapMeta = document.createElement("div");
+  private readonly botSelect = document.createElement("select");
+  private readonly scoreSelect = document.createElement("select");
+  private readonly timeSelect = document.createElement("select");
+  private readonly deployButton: HTMLButtonElement;
+  private levels: readonly MenuLevelOption[] = [];
 
   constructor(container: HTMLElement) {
     this.root = document.createElement("div");
@@ -60,20 +72,19 @@ export class MainMenu {
 
     const eyebrow = document.createElement("div");
     eyebrow.className = "menu-eyebrow";
-    eyebrow.textContent = "Prototype";
-    panel.appendChild(eyebrow);
+    eyebrow.textContent = "WEBFPS / OPERATIONS";
 
     const title = document.createElement("h1");
-    title.textContent = "WebFPS";
-    panel.appendChild(title);
+    title.textContent = "Make every shot count.";
 
     const copy = document.createElement("p");
-    copy.textContent = "Online-first FPS prototype with Firebase profiles and Cloudflare multiplayer preparation.";
-    panel.appendChild(copy);
+    copy.textContent = "Read the arena. Find your angle. Take the fight.";
 
-    const actions = document.createElement("div");
-    actions.className = "menu-actions";
-    actions.appendChild(createButton("Start Game", () => this.actions?.onStartGame(), "primary"));
+    this.deployButton = createButton("Deploy to arena ↗", () => this.actions?.onStartGame({
+      botCount: Number(this.botSelect.value),
+      scoreLimit: Number(this.scoreSelect.value),
+      timeLimitSeconds: Number(this.timeSelect.value),
+    }), "primary");
 
     const profileBox = document.createElement("div");
     profileBox.className = "profile-box menu-option-box";
@@ -121,18 +132,21 @@ export class MainMenu {
     this.signOutButton = createButton("Sign Out", () => this.actions?.onSignOut());
     profileActions.append(this.signInButton, this.guestButton, this.uploadAvatarButton, this.signOutButton);
     profileBox.appendChild(profileActions);
-    actions.appendChild(profileBox);
 
     const levelBox = document.createElement("div");
     levelBox.className = "menu-option-box";
     const levelTitle = document.createElement("div");
     levelTitle.className = "menu-eyebrow";
-    levelTitle.textContent = "Level";
+    levelTitle.textContent = "01 / Select arena";
     levelBox.appendChild(levelTitle);
 
     this.levelSelect = document.createElement("select");
     this.levelSelect.className = "menu-level-select";
-    this.levelSelect.addEventListener("change", () => this.actions?.onSelectLevel(this.levelSelect.value));
+    this.levelSelect.setAttribute("aria-label", "Arena");
+    this.levelSelect.addEventListener("change", () => {
+      this.updateBriefing();
+      this.actions?.onSelectLevel(this.levelSelect.value);
+    });
     levelBox.appendChild(this.levelSelect);
 
     this.levelInput = document.createElement("input");
@@ -146,27 +160,84 @@ export class MainMenu {
     levelActions.className = "editor-button-row";
     levelActions.appendChild(createButton("Import Level", () => this.levelInput.click()));
     levelBox.appendChild(levelActions);
-    actions.appendChild(levelBox);
 
     const onlineBox = document.createElement("div");
     onlineBox.className = "online-multiplayer-box menu-option-box";
     const onlineTitle = document.createElement("div");
     onlineTitle.className = "menu-eyebrow";
-    onlineTitle.textContent = "Online Multiplayer";
+    onlineTitle.textContent = "02 / Multiplayer";
     onlineBox.appendChild(onlineTitle);
     this.onlineStatus = document.createElement("div");
     this.onlineStatus.className = "menu-option-label";
-    this.onlineStatus.textContent = "Cloudflare server not connected.";
+    this.onlineStatus.textContent = "Find a room or bring your squad.";
     onlineBox.appendChild(this.onlineStatus);
-    onlineBox.appendChild(createButton("Join Online", () => this.actions?.onJoinOnline(), "primary"));
-    actions.appendChild(onlineBox);
+    onlineBox.appendChild(createButton("Browse rooms ↗", () => this.actions?.onJoinOnline()));
 
-    actions.appendChild(createButton("Level Editor", () => this.actions?.onOpenEditor()));
-    actions.appendChild(createButton("Settings", () => this.actions?.onOpenSettings()));
-    panel.appendChild(actions);
+    const header = document.createElement("header");
+    header.className = "operations-header";
+    header.append(eyebrow, createButton("Settings", () => this.actions?.onOpenSettings()));
+    panel.prepend(header);
+    const layout = document.createElement("div");
+    layout.className = "operations-layout";
+    const briefing = document.createElement("section");
+    briefing.className = "arena-briefing";
+    const kicker = document.createElement("div");
+    kicker.className = "menu-eyebrow";
+    kicker.textContent = "SOLO OPERATIONS / FIELD BRIEFING";
+    briefing.append(kicker, title, copy);
+    this.preview.className = "arena-preview";
+    briefing.append(this.preview);
+    const caption = document.createElement("div");
+    caption.className = "arena-caption";
+    this.mapMeta.className = "arena-meta";
+    caption.append(this.mapName, this.mapMeta);
+    briefing.append(caption);
+    const legend = document.createElement("div");
+    legend.className = "arena-legend";
+    legend.innerHTML = '<span><i></i> YOUR INSERTION</span><span><i></i> HOSTILE SPAWNS</span><span>ISOMETRIC RECON</span>';
+    briefing.append(legend);
+    const setup = document.createElement("aside");
+    setup.className = "deployment-panel";
+    const setupTitle = document.createElement("h2");
+    setupTitle.textContent = "Prepare to deploy";
+    const setupCopy = document.createElement("p");
+    setupCopy.textContent = "Solo skirmish · You against the arena";
+    const settings = document.createElement("div");
+    settings.className = "skirmish-settings";
+    const addSelect = (label: string, select: HTMLSelectElement, options: [number, string][], value: number) => {
+      const row = document.createElement("label");
+      row.textContent = label;
+      for (const [id, name] of options) select.add(new Option(name, String(id)));
+      select.value = String(value);
+      row.append(select);
+      settings.append(row);
+    };
+    addSelect("Opponents", this.botSelect, [[0, "Exploration / no bots"]], 0);
+    addSelect("Elimination target", this.scoreSelect, [[5, "5 eliminations"], [15, "15 eliminations"], [30, "30 eliminations"]], DEFAULT_SOLO_RULES.scoreLimit);
+    addSelect("Time limit", this.timeSelect, [[180, "3 minutes"], [300, "5 minutes"], [600, "10 minutes"]], DEFAULT_SOLO_RULES.timeLimitSeconds);
+    this.botSelect.addEventListener("change", () => this.updatePracticeState());
+    const deployNote = document.createElement("div");
+    deployNote.className = "deploy-note";
+    deployNote.textContent = "Instant start. No account needed.";
+    setup.append(setupTitle, setupCopy, levelBox, settings, this.deployButton, deployNote, profileBox);
+    layout.append(briefing, setup);
+    panel.append(layout);
+    const footer = document.createElement("div");
+    footer.className = "operations-footer";
+    const editor = document.createElement("div");
+    editor.className = "menu-option-box";
+    editor.innerHTML = '<div class="menu-eyebrow">03 / Workshop</div><h3>Build your battleground.</h3><p>Shape an arena, place cover, then play it.</p>';
+    editor.append(createButton("Open level editor ↗", () => this.actions?.onOpenEditor()));
+    const controls = document.createElement("div");
+    controls.className = "menu-option-box field-guide";
+    controls.innerHTML = '<div class="menu-eyebrow">FIELD MANUAL</div><h3>Stay moving. Fire in bursts.</h3><p>Hold right mouse to aim. Left mouse fires. Shift sprints forward. Hold C to crouch. R reloads. Tab shows scores. Esc pauses.</p>';
+    controls.append(createButton("Controls & sensitivity", () => this.actions?.onOpenSettings()));
+    footer.append(onlineBox, editor, controls);
+    panel.append(footer);
 
     this.status = document.createElement("div");
     this.status.className = "menu-status";
+    this.status.setAttribute("role", "status");
     panel.appendChild(this.status);
 
     container.appendChild(this.root);
@@ -187,6 +258,7 @@ export class MainMenu {
   }
 
   setLevels(levels: readonly MenuLevelOption[], selectedId: string): void {
+    this.levels = levels;
     this.levelSelect.replaceChildren();
     for (const level of levels) {
       const option = document.createElement("option");
@@ -195,6 +267,7 @@ export class MainMenu {
       this.levelSelect.appendChild(option);
     }
     this.levelSelect.value = selectedId;
+    this.updateBriefing();
   }
 
   setProfile(profile: MenuProfileView): void {
@@ -203,15 +276,27 @@ export class MainMenu {
       ? "Guest session - stats are not saved"
       : profile.firebaseConfigured
         ? "Google profile - online stats can be saved"
-        : "Firebase not configured";
-    this.profileStats.textContent =
-      `K/D/A ${profile.kills}/${profile.deaths}/${profile.assists} - KDA ${profile.kda.toFixed(2)} - Matches ${profile.matchesPlayed} - Wins ${profile.wins}`;
+        : "Online profile unavailable";
+    this.profileStats.replaceChildren();
+    for (const [label, value] of [["KDA", profile.kda.toFixed(2)], ["MATCHES", profile.matchesPlayed], ["WINS", profile.wins]]) {
+      const stat = document.createElement("div");
+      const number = document.createElement("strong");
+      number.textContent = String(value);
+      const caption = document.createElement("span");
+      caption.textContent = String(label);
+      stat.append(number, caption);
+      this.profileStats.append(stat);
+    }
     this.avatar.textContent = profile.displayName.slice(0, 1).toUpperCase() || "P";
     this.avatar.style.backgroundColor = profile.accentColor;
     const avatarImage = profile.avatarDataUrl ?? profile.avatarUrl;
     this.avatar.style.backgroundImage = avatarImage ? `url("${avatarImage}")` : "";
     this.avatar.classList.toggle("profile-avatar-image", Boolean(avatarImage));
-    this.signOutButton.disabled = profile.isGuest;
+    this.signOutButton.hidden = profile.isGuest;
+    this.signInButton.hidden = !profile.isGuest;
+    this.signInButton.disabled = !profile.firebaseConfigured;
+    this.signInButton.title = profile.firebaseConfigured ? "Save your online profile with Google" : "Sign-in is unavailable in this build";
+    this.guestButton.hidden = profile.isGuest;
   }
 
   show(): void {
@@ -223,6 +308,28 @@ export class MainMenu {
     this.setStatus("");
   }
 
+  private updateBriefing(): void {
+    const level = this.levels.find(item => item.id === this.levelSelect.value);
+    if (!level) return;
+    this.preview.replaceChildren(createMapBriefing(level.map));
+    this.mapName.textContent = level.name;
+    this.mapMeta.textContent = `${level.map.volumes.length} structures / ${level.map.spawnPoints.ai.length} hostile spawns`;
+    const previous = this.botSelect.options.length > 1 ? Number(this.botSelect.value) : DEFAULT_SOLO_RULES.botCount;
+    this.botSelect.replaceChildren(new Option("Exploration / no bots", "0"));
+    for (let count = 1; count <= level.map.spawnPoints.ai.length; count++) {
+      this.botSelect.add(new Option(`${count} ${count === 1 ? "opponent" : "opponents"}`, String(count)));
+    }
+    this.botSelect.value = String(Math.min(previous, level.map.spawnPoints.ai.length));
+    this.updatePracticeState();
+  }
+
+  private updatePracticeState(): void {
+    const practice = Number(this.botSelect.value) === 0;
+    this.scoreSelect.disabled = practice;
+    this.timeSelect.disabled = practice;
+    this.deployButton.textContent = practice ? "Explore arena ↗" : "Deploy to arena ↗";
+  }
+
   private importLevelFile(): void {
     const file = this.levelInput.files?.[0];
     if (!file) return;
@@ -231,6 +338,7 @@ export class MainMenu {
       this.actions?.onImportLevel(String(reader.result), file.name);
       this.levelInput.value = "";
     });
+    reader.addEventListener("error", () => { this.setStatus("Could not read this level. Please try another JSON file."); this.levelInput.value = ""; });
     reader.readAsText(file);
   }
 

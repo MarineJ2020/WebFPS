@@ -1,4 +1,5 @@
 import type { Vec3 } from "./entities/Entity";
+import type { HitRegion } from "./physics/raycast/HitRegion";
 
 export interface WeaponFiredEvent {
   entityId: string;
@@ -15,8 +16,10 @@ export interface WeaponHitEvent {
   distance: number;
   damage: number;
   hitEntityId?: string;
+  hitRegion?: HitRegion;
   /** Surface normal at the hit point; only set for environment geometry, not character hitboxes. */
   normal?: Vec3;
+  surface?: "concrete" | "metal";
 }
 
 export interface NoiseEvent {
@@ -28,6 +31,7 @@ export interface NoiseEvent {
 export interface CharacterKilledEvent {
   killerId: string;
   victimId: string;
+  hitRegion?: HitRegion;
 }
 
 interface EventMap {

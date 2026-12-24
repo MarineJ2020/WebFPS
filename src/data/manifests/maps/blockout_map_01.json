@@ -2,6 +2,8 @@
   "id": "blockout_map_01",
   "displayName": "Blockout Map 01",
   "definition": {
+    "surfaceStyle": "range",
+    "playerYaw": 3.141592653589793,
     "volumes": [
       { "kind": "floor", "halfExtents": { "x": 6, "y": 0.5, "z": 6 }, "position": { "x": 0, "y": -0.5, "z": 6 } },
       { "kind": "wall", "halfExtents": { "x": 6, "y": 2, "z": 0.25 }, "position": { "x": 0, "y": 2, "z": 0 } },

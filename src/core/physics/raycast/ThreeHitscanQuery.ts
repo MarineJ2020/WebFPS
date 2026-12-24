@@ -16,10 +16,8 @@ export class ThreeHitscanQuery implements IHitscanQuery {
   }
 
   castRay(origin: Vec3, direction: Vec3, maxDistance: number): HitResult | null {
-    this.raycaster.set(
-      new THREE.Vector3(origin.x, origin.y, origin.z),
-      new THREE.Vector3(direction.x, direction.y, direction.z).normalize(),
-    );
+    this.raycaster.ray.origin.copy(origin);
+    this.raycaster.ray.direction.copy(direction).normalize();
     this.raycaster.far = maxDistance;
 
     const hits = this.raycaster.intersectObjects(this.targets, false);
@@ -29,9 +27,8 @@ export class ThreeHitscanQuery implements IHitscanQuery {
     return {
       point: { x: hit.point.x, y: hit.point.y, z: hit.point.z },
       distance: hit.distance,
-      normal: hit.face
-        ? { x: hit.face.normal.x, y: hit.face.normal.y, z: hit.face.normal.z }
-        : undefined,
+      surface: hit.object.userData.surface,
+      normal: hit.face?.normal.clone().transformDirection(hit.object.matrixWorld),
     };
   }
 }

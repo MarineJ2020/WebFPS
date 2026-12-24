@@ -7,6 +7,8 @@ const ACTION_LABELS: Record<InputAction, string> = {
   moveBack: "Move Back",
   moveLeft: "Move Left",
   moveRight: "Move Right",
+  crouch: "Crouch (hold)",
+  sprint: "Sprint (hold)",
   jump: "Jump",
   reload: "Reload",
   switchFireMode: "Switch Fire Mode",

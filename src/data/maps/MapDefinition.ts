@@ -23,6 +23,8 @@ export interface TeamPlayerSpawnDefinition {
 }
 
 export interface MapDefinition {
+  surfaceStyle?: "range";
+  playerYaw?: number;
   volumes: MapVolume[];
   /** Hand-authored convex regions (CCW winding, viewed from above) covering the walkable floor. */
   navMeshRegions: Vec3[][];

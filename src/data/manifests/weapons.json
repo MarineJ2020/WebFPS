@@ -15,7 +15,7 @@
       "verticalKickMin": 0.006,
       "verticalKickMax": 0.012,
       "horizontalKickRange": 0.006,
-      "recoverySpeed": 6,
+      "recoverySpeed": 9,
       "patternCurve": [1, 1.15, 1.3, 1.45, 1.6, 1.7, 1.8, 1.85, 1.9]
     },
     "baseSpread": 0.002,

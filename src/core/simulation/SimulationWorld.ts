@@ -1,6 +1,6 @@
 import { PhysicsWorld } from "../physics/PhysicsWorld";
 import { CharacterController } from "../physics/CharacterController";
-import { Player, PLAYER_EYE_HEIGHT } from "../entities/Player";
+import { Player, CROUCH_DROP } from "../entities/Player";
 import type { Character } from "../entities/Character";
 import { AICharacter, AI_EYE_HEIGHT, AI_MOVE_SPEED } from "../entities/AICharacter";
 import type { PlayerCommand } from "./commands/PlayerCommand";
@@ -13,27 +13,14 @@ import {
   createDefaultSessionDefinition,
   type GameSessionDefinition,
 } from "../../data/session/GameSessionDefinition";
-import {
-  cycleFireMode,
-  startReload,
-  updateFireMode,
-  updateReload,
-} from "../entities/weapons/FireModeController";
-import { resolveShot } from "../entities/weapons/ShotResolver";
-import { applySpreadPerShot, decaySpread } from "../entities/weapons/SpreadController";
-import { applyRecoilKick, updateRecoilRecovery } from "../entities/weapons/RecoilController";
+import { tickWeapon, updateHandling } from "../entities/weapons/Handling";
 import { NavMeshService } from "../ai/navigation/NavMeshService";
 import { updateBotAI } from "../ai/FSM/botStates";
 import type { BotContext } from "../ai/FSM/BotContext";
 import { distance, pitchTowards, yawTowards } from "../math/vec3";
 import type { Vec3 } from "../entities/Entity";
-import {
-  CHARACTER_HITBOX_HEIGHT_FRACTION,
-  CHARACTER_HITBOX_RADIUS,
-  MAX_PLAYER_PITCH,
-} from "../../config/constants";
+import { MAX_PLAYER_PITCH } from "../../config/constants";
 
-const MOVE_SPEED = 5;
 const JUMP_SPEED = 6;
 const GRAVITY_Y = -9.81;
 const GROUNDED_STICK_VELOCITY = -0.1;
@@ -50,6 +37,7 @@ export class SimulationWorld {
   private readonly physics: PhysicsWorld;
   private readonly playerController: CharacterController;
   private readonly playerSpawn: Vec3;
+  private readonly spawnYaw: number;
   private readonly hitscan: CharacterAwareHitscanQuery;
   private readonly rng: () => number;
   private readonly navMesh: NavMeshService;
@@ -69,6 +57,7 @@ export class SimulationWorld {
     this.player = player;
     this.playerController = playerController;
     this.playerSpawn = playerSpawn;
+    this.spawnYaw = player.yaw;
     this.hitscan = hitscan;
     this.rng = rng;
     this.navMesh = navMesh;
@@ -81,7 +70,7 @@ export class SimulationWorld {
       const wasAlive = target.health > 0;
       target.health = Math.max(0, target.health - hit.damage);
       if (wasAlive && target.health <= 0) {
-        this.events.emit("characterKilled", { killerId: hit.shooterId, victimId: target.id });
+        this.events.emit("characterKilled", { killerId: hit.shooterId, victimId: target.id, hitRegion: hit.hitRegion });
       }
       if (target.health <= 0 && target instanceof AICharacter) {
         target.isDead = true;
@@ -111,6 +100,7 @@ export class SimulationWorld {
 
     const spawn = session.map.spawnPoints.player;
     const player = new Player("local-player", spawn, createWeapons(session.player.weaponConfigIds));
+    player.yaw = session.map.playerYaw ?? 0;
     const playerController = createHumanoidController(physics, spawn);
 
     const bots: BotRig[] = session.map.spawnPoints.ai.map((aiSpawn, index) => {
@@ -148,7 +138,7 @@ export class SimulationWorld {
     const command = commandsByEntityId.get(this.player.id);
     if (command) {
       this.applyPlayerCommand(dt, command);
-      this.applyPlayerWeaponCommand(dt, command);
+      this.applyWeaponTick(this.player, dt, command.fireHeld);
     }
 
     for (const rig of this.bots) {
@@ -161,8 +151,10 @@ export class SimulationWorld {
   respawnCharacter(entityId: string): void {
     if (entityId === this.player.id) {
       resetCharacter(this.player);
-      resetPlayerRecoil(this.player);
+      this.player.resetHandling();
+      this.player.yaw = this.spawnYaw;
       this.player.position = { ...this.playerSpawn };
+      this.playerController.setDrop(0);
       this.playerController.teleport(this.playerSpawn);
       return;
     }
@@ -185,8 +177,8 @@ export class SimulationWorld {
   private applyPlayerCommand(dt: number, command: PlayerCommand): void {
     const player = this.player;
 
-    player.yaw += command.yawDelta;
-    player.pitch = clamp(player.pitch + command.pitchDelta, -MAX_PLAYER_PITCH, MAX_PLAYER_PITCH);
+    const speed = updateHandling(player, command, dt, command.crouchHeld || this.playerController.canStand());
+    this.playerController.setDrop(player.crouch * CROUCH_DROP);
 
     const rawLen = Math.hypot(command.moveX, command.moveZ);
     const scale = rawLen > 1 ? 1 / rawLen : 1;
@@ -203,24 +195,9 @@ export class SimulationWorld {
       this.playerController,
       { x: worldX, z: worldZ },
       dt,
-      MOVE_SPEED,
-      command.jumpRequested,
+      speed,
+      command.jumpRequested && !player.crouch,
     );
-  }
-
-  private applyPlayerWeaponCommand(dt: number, command: PlayerCommand): void {
-    const player = this.player;
-    const weapon = player.currentWeapon;
-    const config = getWeaponConfig(weapon.configId);
-
-    if (command.switchFireModeRequested) {
-      cycleFireMode(weapon, config);
-    }
-    if (command.reloadRequested) {
-      startReload(weapon, config);
-    }
-
-    this.applyWeaponTick(player, dt, command.fireHeld);
   }
 
   private updateBot(rig: BotRig, dt: number): void {
@@ -259,78 +236,15 @@ export class SimulationWorld {
 
   /** Shared by the player and bots: advances fire-mode timing/reload and resolves a shot if one fired. */
   private applyWeaponTick(character: Character, dt: number, fireHeld: boolean): void {
-    const weapon = character.currentWeapon;
-    const config = getWeaponConfig(weapon.configId);
-
-    updateReload(weapon, config, dt);
-    if (character instanceof AICharacter && weapon.ammoInMag === 0 && weapon.reloadTimer <= 0) {
-      // Bots self-manage reloading; only the player needs an explicit reload input.
-      startReload(weapon, config);
-    }
-
-    const triggerPressedEdge = fireHeld && !character.lastFireHeld;
-    character.lastFireHeld = fireHeld;
-
-    const result = updateFireMode(weapon, config, { dt, triggerHeld: fireHeld, triggerPressedEdge });
-
-    if (result.firedShots > 0) {
-      // Muzzle climb is authoritative for the player - applied to the actual firing direction
-      // (not just the camera) so point of impact follows the visual climb, and cleared by the
-      // same recovery spring once the trigger is released.
-      if (character instanceof Player) {
-        applyRecoilKick(character.recoil, config.recoil, this.rng);
-      }
-
-      const eyeHeight = character instanceof Player ? PLAYER_EYE_HEIGHT : AI_EYE_HEIGHT;
-      const origin = {
-        x: character.position.x,
-        y: character.position.y + eyeHeight,
-        z: character.position.z,
-      };
-      const aimYaw = character instanceof Player ? character.yaw + character.recoil.yaw : character.yaw;
-      const aimPitch =
-        character instanceof Player
-          ? clamp(character.pitch + character.recoil.pitch, -MAX_PLAYER_PITCH, MAX_PLAYER_PITCH)
-          : character.pitch;
-
-      this.hitscan.setCharacters(this.characterHitboxTargets(character.id));
-      resolveShot({
-        shooterId: character.id,
-        origin,
-        yaw: aimYaw,
-        pitch: aimPitch,
-        weapon,
-        config,
-        hitscan: this.hitscan,
-        events: this.events,
-        rng: this.rng,
-      });
-      applySpreadPerShot(weapon, config);
-    } else if (!fireHeld) {
-      decaySpread(weapon, config, dt);
-    }
-
-    if (character instanceof Player) {
-      updateRecoilRecovery(character.recoil, config.recoil, dt, fireHeld);
-    }
+    tickWeapon(character, dt, fireHeld, this.hitscan,
+      () => this.characterHitboxTargets(character.id), this.events, this.rng);
   }
 
   private characterHitboxTargets(excludeId: string) {
     const all: Character[] = [this.player, ...this.bots.map((rig) => rig.character)];
     return all
       .filter((c) => c.id !== excludeId && !(c instanceof AICharacter && c.isDead))
-      .map((c) => {
-        const eyeHeight = c instanceof Player ? PLAYER_EYE_HEIGHT : AI_EYE_HEIGHT;
-        return {
-          entityId: c.id,
-          center: {
-            x: c.position.x,
-            y: c.position.y + eyeHeight * CHARACTER_HITBOX_HEIGHT_FRACTION,
-            z: c.position.z,
-          },
-          radius: CHARACTER_HITBOX_RADIUS,
-        };
-      });
+      .map((c) => ({ entityId: c.id, position: c.position, yaw: c.yaw, crouch: c instanceof Player ? c.crouch : 0 }));
   }
 
   private findCharacter(id: string): Character | undefined {
@@ -401,12 +315,4 @@ function resetCharacter(character: Character): void {
     weapon.reloadTimer = 0;
     weapon.burstState = null;
   }
-}
-
-function resetPlayerRecoil(player: Player): void {
-  player.recoil.pitch = 0;
-  player.recoil.yaw = 0;
-  player.recoil.pitchVelocity = 0;
-  player.recoil.yawVelocity = 0;
-  player.recoil.shotIndex = 0;
 }

@@ -1,10 +1,11 @@
 import { AICharacter, AI_EYE_HEIGHT } from "../core/entities/AICharacter";
 import { Character } from "../core/entities/Character";
 import type { Vec3 } from "../core/entities/Entity";
-import { Player, PLAYER_EYE_HEIGHT } from "../core/entities/Player";
+import { Player, CROUCH_DROP, eyeHeight } from "../core/entities/Player";
 import { EventBus } from "../core/EventBus";
 import type { HitResult, IHitscanQuery } from "../core/physics/raycast/IHitscanQuery";
 import { CharacterAwareHitscanQuery } from "../core/physics/raycast/CharacterAwareHitscanQuery";
+import type { HitRegion } from "../core/physics/raycast/HitRegion";
 import type { PlayerCommand } from "../core/simulation/commands/PlayerCommand";
 import { emptyPlayerCommand } from "../core/simulation/commands/PlayerCommand";
 import { MAX_PLAYER_PITCH } from "../config/constants";
@@ -12,14 +13,7 @@ import type { MapDefinition, MapVolume } from "../data/maps/MapDefinition";
 import { createDefaultSessionDefinition } from "../data/session/GameSessionDefinition";
 import { getWeaponConfig, ASSAULT_RIFLE_01, BOT_RIFLE_01 } from "../data/weapons/weaponTypes";
 import { DeathmatchGameMode } from "../core/gamemode/DeathmatchGameMode";
-import {
-  cycleFireMode,
-  startReload,
-  updateFireMode,
-  updateReload,
-} from "../core/entities/weapons/FireModeController";
-import { resolveShot } from "../core/entities/weapons/ShotResolver";
-import { applySpreadPerShot, decaySpread } from "../core/entities/weapons/SpreadController";
+import { tickWeapon, updateHandling, effectiveSpread } from "../core/entities/weapons/Handling";
 import { createWeapon } from "../core/entities/weapons/Weapon";
 import type {
   LanCharacterSnapshot,
@@ -30,7 +24,6 @@ import type {
   LocalTeam,
 } from "./LanProtocol";
 
-const MOVE_SPEED = 5;
 const BOT_MOVE_SPEED = 2.6;
 const BOT_VIEW_RANGE = 26;
 const GRAVITY_Y = -9.81;
@@ -46,6 +39,7 @@ interface PlayerRig {
   team: LocalTeam;
   spawn: Vec3;
   command: PlayerCommand;
+  inputAge?: number;
   dead: boolean;
   respawnAt: number;
 }
@@ -71,7 +65,10 @@ export class LanMatchSimulation {
   private readonly pendingShots: LanShotEvent[] = [];
   private readonly pendingKills: LanKillEvent[] = [];
 
-  constructor(roomId: string, roomPlayers: readonly LanRoomPlayer[], map = createDefaultSessionDefinition().map) {
+  private readonly rng: () => number;
+
+  constructor(roomId: string, roomPlayers: readonly LanRoomPlayer[], map = createDefaultSessionDefinition().map, rng = Math.random) {
+    this.rng = rng;
     this.roomId = roomId;
     this.map = map;
     this.hitscan = new CharacterAwareHitscanQuery(new VolumeHitscanQuery(map.volumes));
@@ -81,7 +78,7 @@ export class LanMatchSimulation {
     for (const player of roomPlayers) {
       const spawn = pickTeamSpawn(map, player.team, teamSpawnState[player.team]++);
       this.players.set(player.id, {
-        player: new Player(player.id, spawn, [createWeapon(getWeaponConfig(ASSAULT_RIFLE_01.id))]),
+        player: this.createPlayer(player, spawn),
         name: player.name,
         team: player.team,
         spawn,
@@ -114,7 +111,13 @@ export class LanMatchSimulation {
       });
     });
 
-    this.events.on("weaponHit", (hit) => this.applyDamage(hit.shooterId, hit.hitEntityId, hit.damage, hit.point));
+    this.events.on("weaponHit", (hit) => this.applyDamage(hit.shooterId, hit.hitEntityId, hit.damage, hit.point, hit.hitRegion, hit.normal, hit.surface));
+  }
+
+  private createPlayer(member: LanRoomPlayer, spawn: Vec3): Player {
+    const player = new Player(member.id, spawn, [createWeapon(ASSAULT_RIFLE_01)]);
+    player.yaw = member.team === "A" ? this.map.playerYaw ?? 0 : 0;
+    return player;
   }
 
   get respawnSeconds(): number {
@@ -124,7 +127,18 @@ export class LanMatchSimulation {
   setInput(playerId: string, command: PlayerCommand): void {
     const rig = this.players.get(playerId);
     if (!rig) return;
-    rig.command = command;
+    const prev = rig.command;
+    const pending = rig.inputAge === 0;
+    rig.inputAge = 0;
+    rig.command = {
+      ...command,
+      yawDelta: prev.yawDelta + command.yawDelta,
+      pitchDelta: prev.pitchDelta + command.pitchDelta,
+      jumpRequested: prev.jumpRequested || command.jumpRequested,
+      reloadRequested: prev.reloadRequested || command.reloadRequested,
+      switchFireModeRequested: prev.switchFireModeRequested || command.switchFireModeRequested,
+      fireHeld: (pending && prev.fireHeld) || command.fireHeld,
+    };
   }
 
   addPlayer(player: LanRoomPlayer): void {
@@ -138,7 +152,7 @@ export class LanMatchSimulation {
     const teamIndex = [...this.players.values()].filter((rig) => rig.team === player.team).length;
     const spawn = pickTeamSpawn(this.map, player.team, teamIndex);
     this.players.set(player.id, {
-      player: new Player(player.id, spawn, [createWeapon(getWeaponConfig(ASSAULT_RIFLE_01.id))]),
+      player: this.createPlayer(player, spawn),
       name: player.name,
       team: player.team,
       spawn,
@@ -157,6 +171,7 @@ export class LanMatchSimulation {
         continue;
       }
       if (this.gameMode.canMoveAndShoot()) this.updatePlayer(rig, dt);
+      else rig.command = emptyPlayerCommand();
       this.gameMode.collectPickups(rig.player, now);
     }
 
@@ -206,20 +221,22 @@ export class LanMatchSimulation {
   }
 
   private updatePlayer(rig: PlayerRig, dt: number): void {
-    const command = rig.command;
+    const fresh = rig.inputAge === 0;
+    rig.inputAge = (rig.inputAge ?? 0) + dt;
+    const command = fresh || rig.inputAge <= .18 ? rig.command : emptyPlayerCommand();
     const player = rig.player;
-    player.yaw += command.yawDelta;
-    player.pitch = clamp(player.pitch + command.pitchDelta, -MAX_PLAYER_PITCH, MAX_PLAYER_PITCH);
-
-    moveCharacter(player, command.moveX, command.moveZ, command.jumpRequested, dt, MOVE_SPEED, this.map.volumes);
-
-    const weapon = player.currentWeapon;
-    const config = getWeaponConfig(weapon.configId);
-    if (command.switchFireModeRequested) cycleFireMode(weapon, config);
-    if (command.reloadRequested) startReload(weapon, config);
+    const canStand = !player.crouch || command.crouchHeld || !this.map.volumes.some(volume =>
+      !volume.rotation && volume.position.y - volume.halfExtents.y >= player.position.y &&
+      characterOverlapsVolume(player.position, volume, CHARACTER_COLLISION_HEIGHT));
+    const speed = updateHandling(player, command, dt, canStand);
+    moveCharacter(player, command.moveX, command.moveZ, command.jumpRequested && !player.crouch, dt, speed, this.map.volumes);
     this.updateWeapon(player, dt, command.fireHeld);
 
-    rig.command = emptyPlayerCommand();
+    // Keep continuous controls across short packet gaps, never replay delta input.
+    rig.command = {
+      ...emptyPlayerCommand(), moveX: command.moveX, moveZ: command.moveZ,
+      aimHeld: command.aimHeld, crouchHeld: command.crouchHeld, sprintHeld: command.sprintHeld, fireHeld: command.fireHeld,
+    };
   }
 
   private updateBot(rig: BotRig, dt: number): void {
@@ -229,14 +246,14 @@ export class LanMatchSimulation {
     rig.bot.yaw = yawTowards(rig.bot.position, target.position);
     rig.bot.pitch = pitchTowards({ x: rig.bot.position.x, y: rig.bot.position.y + AI_EYE_HEIGHT, z: rig.bot.position.z }, {
       x: target.position.x,
-      y: target.position.y + PLAYER_EYE_HEIGHT * 0.6,
+      y: target.position.y + eyeHeight(target instanceof Player ? target.crouch : 0) * 0.6,
       z: target.position.z,
     });
 
     const distanceToTarget = distance(rig.bot.position, target.position);
     if (distanceToTarget > 9) {
-      const forward = directionTo(rig.bot.position, target.position);
-      moveCharacter(rig.bot, forward.x, forward.z, false, dt, BOT_MOVE_SPEED, this.map.volumes);
+      // moveCharacter expects local input. The bot already faces its target.
+      moveCharacter(rig.bot, 0, 1, false, dt, BOT_MOVE_SPEED, this.map.volumes);
     }
 
     const canFire = distanceToTarget <= BOT_VIEW_RANGE && this.hasLineOfSight(rig.bot, target);
@@ -245,49 +262,18 @@ export class LanMatchSimulation {
   }
 
   private updateWeapon(character: Character, dt: number, fireHeld: boolean): void {
-    const weapon = character.currentWeapon;
-    const config = getWeaponConfig(weapon.configId);
-    updateReload(weapon, config, dt);
-
-    if (character instanceof AICharacter && weapon.ammoInMag === 0 && weapon.reloadTimer <= 0) {
-      startReload(weapon, config);
-    }
-
-    const triggerPressedEdge = fireHeld && !character.lastFireHeld;
-    character.lastFireHeld = fireHeld;
-    const result = updateFireMode(weapon, config, { dt, triggerHeld: fireHeld, triggerPressedEdge });
-
-    if (result.firedShots > 0) {
-      const eyeHeight = character instanceof Player ? PLAYER_EYE_HEIGHT : AI_EYE_HEIGHT;
-      const origin = {
-        x: character.position.x,
-        y: character.position.y + eyeHeight,
-        z: character.position.z,
-      };
-      this.hitscan.setCharacters(this.characterHitboxTargets(character.id, this.teamFor(character.id)));
-      resolveShot({
-        shooterId: character.id,
-        origin,
-        yaw: character.yaw,
-        pitch: character.pitch,
-        weapon,
-        config,
-        hitscan: this.hitscan,
-        events: this.events,
-        rng: Math.random,
-      });
-      applySpreadPerShot(weapon, config);
-    } else if (!fireHeld) {
-      decaySpread(weapon, config, dt);
-    }
+    tickWeapon(character, dt, fireHeld, this.hitscan,
+      () => this.characterHitboxTargets(character.id, this.teamFor(character.id)), this.events, this.rng);
   }
 
-  private applyDamage(shooterId: string, targetId: string | undefined, damage: number, point: Vec3): void {
+  private applyDamage(shooterId: string, targetId: string | undefined, damage: number, point: Vec3, hitRegion?: HitRegion, normal?: Vec3, surface?: HitResult["surface"]): void {
     if (!targetId) {
       const pending = this.pendingShots.at(-1);
       if (pending && pending.shooterId === shooterId) {
         pending.to = point;
         pending.impactKind = "world";
+        pending.normal = normal;
+        pending.surface = surface;
       }
       return;
     }
@@ -301,6 +287,7 @@ export class LanMatchSimulation {
     if (pending && pending.shooterId === shooterId) {
       pending.to = point;
       pending.impactKind = "character";
+      pending.hitRegion = hitRegion;
     }
 
     if (target.character.health > 0) return;
@@ -330,6 +317,9 @@ export class LanMatchSimulation {
 
   private respawnPlayer(rig: PlayerRig): void {
     resetCharacter(rig.player);
+    rig.player.resetHandling();
+    rig.player.yaw = rig.team === "A" ? this.map.playerYaw ?? 0 : 0;
+    rig.command = emptyPlayerCommand();
     rig.player.position = { ...rig.spawn };
     rig.dead = false;
     rig.respawnAt = 0;
@@ -360,29 +350,21 @@ export class LanMatchSimulation {
 
   private hasLineOfSight(bot: AICharacter, target: Character): boolean {
     const origin = { x: bot.position.x, y: bot.position.y + AI_EYE_HEIGHT, z: bot.position.z };
-    const targetPoint = { x: target.position.x, y: target.position.y + PLAYER_EYE_HEIGHT * 0.6, z: target.position.z };
+    const targetPoint = { x: target.position.x, y: target.position.y + eyeHeight(target instanceof Player ? target.crouch : 0) * 0.6, z: target.position.z };
     const direction = directionTo(origin, targetPoint);
     const hit = this.hitscan.castRay(origin, direction, distance(origin, targetPoint));
     return !hit || hit.hitEntityId === target.id;
   }
 
   private characterHitboxTargets(excludeId: string, shooterTeam: LocalTeam | null) {
-    const targets: Array<{ entityId: string; center: Vec3; radius: number }> = [];
+    const targets: Array<{ entityId: string; position: Vec3; yaw: number; crouch?: number }> = [];
     for (const rig of this.players.values()) {
       if (rig.player.id === excludeId || rig.dead || rig.team === shooterTeam) continue;
-      targets.push({
-        entityId: rig.player.id,
-        center: { x: rig.player.position.x, y: rig.player.position.y + PLAYER_EYE_HEIGHT * 0.6, z: rig.player.position.z },
-        radius: 0.35,
-      });
+      targets.push({ entityId: rig.player.id, position: rig.player.position, yaw: rig.player.yaw, crouch: rig.player.crouch });
     }
     for (const rig of this.bots) {
       if (rig.bot.id === excludeId || rig.dead || rig.team === shooterTeam) continue;
-      targets.push({
-        entityId: rig.bot.id,
-        center: { x: rig.bot.position.x, y: rig.bot.position.y + AI_EYE_HEIGHT * 0.6, z: rig.bot.position.z },
-        radius: 0.35,
-      });
+      targets.push({ entityId: rig.bot.id, position: rig.bot.position, yaw: rig.bot.yaw });
     }
     return targets;
   }
@@ -437,8 +419,13 @@ export class LanMatchSimulation {
       name: rig.name,
       team: rig.team,
       position: { ...character.position },
-      yaw: character.yaw,
-      pitch: character.pitch,
+      yaw: character.yaw + (character instanceof Player ? character.recoil.yaw : 0),
+      pitch: Math.min(MAX_PLAYER_PITCH, character.pitch + (character instanceof Player ? character.recoil.pitch : 0)),
+      grounded: character.grounded,
+      verticalVelocity: character.verticalVelocity,
+      ...(character instanceof Player ? {
+        aim: character.aim, crouch: character.crouch, sprint: character.sprint, strafe: character.strafe, spread: effectiveSpread(character),
+      } : {}),
       health: character.health,
       maxHealth: character.maxHealth,
       dead: rig.dead,
@@ -487,6 +474,7 @@ function intersectAabb(origin: Vec3, direction: Vec3, volume: MapVolume, maxDist
     z: volume.position.z + volume.halfExtents.z,
   };
 
+  const normal = { x: 0, y: 0, z: 0 };
   let tMin = 0;
   let tMax = maxDistance;
   for (const axis of ["x", "y", "z"] as const) {
@@ -499,13 +487,19 @@ function intersectAabb(origin: Vec3, direction: Vec3, volume: MapVolume, maxDist
     let near = (min[axis] - origin[axis]) * inv;
     let far = (max[axis] - origin[axis]) * inv;
     if (near > far) [near, far] = [far, near];
-    tMin = Math.max(tMin, near);
+    if (near > tMin) {
+      tMin = near;
+      normal.x = normal.y = normal.z = 0;
+      normal[axis] = -Math.sign(component);
+    }
     tMax = Math.min(tMax, far);
     if (tMin > tMax) return null;
   }
 
   return {
     distance: tMin,
+    normal,
+    surface: volume.kind === "cover" || volume.kind === "ramp" ? "metal" : "concrete",
     point: {
       x: origin.x + direction.x * tMin,
       y: origin.y + direction.y * tMin,
@@ -565,8 +559,18 @@ function moveCharacter(
     character.grounded = true;
   }
 
-  const resolvedX = resolveHorizontalAxis(start, next, "x", volumes);
-  const resolvedZ = resolveHorizontalAxis({ ...start, x: resolvedX.x }, { ...next, x: resolvedX.x }, "z", volumes);
+  const height = CHARACTER_COLLISION_HEIGHT - (character instanceof Player ? CROUCH_DROP * character.crouch : 0);
+  if (next.y > start.y) {
+    for (const volume of volumes) {
+      const underside = volume.position.y - volume.halfExtents.y;
+      if (start.y + height <= underside && characterOverlapsVolume(next, volume, height)) {
+        next.y = underside - height;
+        character.verticalVelocity = 0;
+      }
+    }
+  }
+  const resolvedX = resolveHorizontalAxis(start, next, "x", volumes, height);
+  const resolvedZ = resolveHorizontalAxis({ ...start, x: resolvedX.x }, { ...next, x: resolvedX.x }, "z", volumes, height);
   character.position = resolvedZ;
 }
 
@@ -575,6 +579,7 @@ function resolveHorizontalAxis(
   proposed: Vec3,
   axis: "x" | "z",
   volumes: readonly MapVolume[],
+  height: number,
 ): Vec3 {
   const resolved = { ...proposed };
   const delta = proposed[axis] - start[axis];
@@ -582,7 +587,7 @@ function resolveHorizontalAxis(
 
   for (const volume of volumes) {
     if (!isSolidCharacterBlocker(volume)) continue;
-    if (!characterOverlapsVolume(resolved, volume) && !crossesVolumeOnAxis(start, proposed, axis, volume)) continue;
+    if (!characterOverlapsVolume(resolved, volume, height) && !crossesVolumeOnAxis(start, proposed, axis, volume, height)) continue;
     const halfExtent = volume.halfExtents[axis] + CHARACTER_COLLISION_RADIUS;
     resolved[axis] = delta > 0
       ? volume.position[axis] - halfExtent
@@ -592,8 +597,8 @@ function resolveHorizontalAxis(
   return resolved;
 }
 
-function crossesVolumeOnAxis(start: Vec3, proposed: Vec3, axis: "x" | "z", volume: MapVolume): boolean {
-  if (volume.rotation || !characterYOverlapsVolume(proposed, volume)) return false;
+function crossesVolumeOnAxis(start: Vec3, proposed: Vec3, axis: "x" | "z", volume: MapVolume, height: number): boolean {
+  if (volume.rotation || !characterYOverlapsVolume(proposed, volume, height)) return false;
   const otherAxis = axis === "x" ? "z" : "x";
   const otherMin = volume.position[otherAxis] - volume.halfExtents[otherAxis] - CHARACTER_COLLISION_RADIUS;
   const otherMax = volume.position[otherAxis] + volume.halfExtents[otherAxis] + CHARACTER_COLLISION_RADIUS;
@@ -611,18 +616,18 @@ function crossesVolumeOnAxis(start: Vec3, proposed: Vec3, axis: "x" | "z", volum
   return false;
 }
 
-function characterOverlapsVolume(position: Vec3, volume: MapVolume): boolean {
-  if (volume.rotation || !characterYOverlapsVolume(position, volume)) return false;
+function characterOverlapsVolume(position: Vec3, volume: MapVolume, height: number): boolean {
+  if (volume.rotation || !characterYOverlapsVolume(position, volume, height)) return false;
   const closestX = clamp(position.x, volume.position.x - volume.halfExtents.x, volume.position.x + volume.halfExtents.x);
   const closestZ = clamp(position.z, volume.position.z - volume.halfExtents.z, volume.position.z + volume.halfExtents.z);
   return Math.hypot(position.x - closestX, position.z - closestZ) < CHARACTER_COLLISION_RADIUS;
 }
 
-function characterYOverlapsVolume(position: Vec3, volume: MapVolume): boolean {
+function characterYOverlapsVolume(position: Vec3, volume: MapVolume, height: number): boolean {
   const minY = volume.position.y - volume.halfExtents.y;
   const maxY = volume.position.y + volume.halfExtents.y;
   const feetY = position.y;
-  const headY = position.y + CHARACTER_COLLISION_HEIGHT;
+  const headY = position.y + height;
   return headY > minY && feetY < maxY;
 }
 

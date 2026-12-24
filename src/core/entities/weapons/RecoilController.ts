@@ -1,10 +1,6 @@
 import type { RecoilPattern } from "../../../data/weapons/weaponTypes";
 
-/**
- * Purely cosmetic camera-punch state — never fed back into a Character's authoritative
- * yaw/pitch, and never held on the networked Weapon state. Owned by whatever renders
- * the local camera (see CameraRig), driven by the weaponFired event.
- */
+/** Shared camera and ballistic offset, independent from mouse orientation. */
 export interface RecoilOffset {
   pitch: number;
   yaw: number;
@@ -22,6 +18,7 @@ export function applyRecoilKick(
   offset: RecoilOffset,
   pattern: RecoilPattern,
   rng: () => number,
+  strength = 1,
 ): void {
   const curve = pattern.patternCurve;
   const climbMultiplier = curve && curve.length > 0 ? curve[Math.min(offset.shotIndex, curve.length - 1)] : 1;
@@ -30,8 +27,10 @@ export function applyRecoilKick(
     pattern.verticalKickMin + rng() * (pattern.verticalKickMax - pattern.verticalKickMin);
   const horizontal = (rng() * 2 - 1) * pattern.horizontalKickRange;
 
-  offset.pitch += baseVertical * climbMultiplier;
-  offset.yaw += horizontal;
+  // A new burst interrupts the return stroke, even if the spring was moving quickly.
+  offset.pitchVelocity = offset.yawVelocity = 0;
+  offset.pitch += baseVertical * climbMultiplier * strength;
+  offset.yaw += horizontal * strength;
   offset.shotIndex += 1;
 }
 
@@ -62,6 +61,7 @@ export function updateRecoilRecovery(
   offset.yawVelocity = yawVelocity;
 
   if (Math.abs(offset.pitch) < 1e-4 && Math.abs(offset.yaw) < 1e-4) {
+    offset.pitch = offset.yaw = offset.pitchVelocity = offset.yawVelocity = 0;
     offset.shotIndex = 0;
   }
 }

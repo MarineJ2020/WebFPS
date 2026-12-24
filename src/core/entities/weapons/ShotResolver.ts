@@ -5,6 +5,7 @@ import type { EventBus } from "../../EventBus";
 import type { WeaponConfig } from "../../../data/weapons/weaponTypes";
 import type { Weapon } from "./Weapon";
 import { GUNSHOT_NOISE_RADIUS } from "../../../config/constants";
+import { damageForHit } from "../../physics/raycast/HitRegion";
 
 const WORLD_UP: Vec3 = { x: 0, y: 1, z: 0 };
 
@@ -18,6 +19,7 @@ export interface ResolveShotOptions {
   hitscan: IHitscanQuery;
   events: EventBus;
   rng: () => number;
+  spread?: number;
 }
 
 /** Fires one shot: jitters the aim direction within the weapon's current spread cone, raycasts, and emits events. */
@@ -28,7 +30,7 @@ export function resolveShot(options: ResolveShotOptions): void {
   const right = normalize(cross(forward, WORLD_UP));
   const up = cross(right, forward);
 
-  const spreadRadius = weapon.currentSpread * Math.sqrt(rng());
+  const spreadRadius = (options.spread ?? weapon.currentSpread) * Math.sqrt(rng());
   const theta = rng() * Math.PI * 2;
   const jitteredDirection = normalize(
     add(
@@ -52,9 +54,11 @@ export function resolveShot(options: ResolveShotOptions): void {
       shooterId,
       point: hit.point,
       distance: hit.distance,
-      damage: config.damage,
+      damage: hit.hitEntityId ? damageForHit(config.damage, hit.hitRegion, config.headshotMultiplier) : config.damage,
       hitEntityId: hit.hitEntityId,
+      hitRegion: hit.hitRegion,
       normal: hit.normal,
+      surface: hit.surface,
     });
   }
 }

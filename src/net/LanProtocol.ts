@@ -1,6 +1,7 @@
 import type { PlayerCommand } from "../core/simulation/commands/PlayerCommand";
 import type { Vec3 } from "../core/entities/Entity";
 import type { MapDefinition } from "../data/maps/MapDefinition";
+import type { HitRegion } from "../core/physics/raycast/HitRegion";
 
 export type LocalTeam = "A" | "B";
 export type LanMatchPhase = "lobby" | "warmup" | "countdown" | "live" | "roundEnd" | "rematch";
@@ -66,6 +67,13 @@ export interface LanCharacterSnapshot {
   position: Vec3;
   yaw: number;
   pitch: number;
+  aim?: number;
+  sprint?: number;
+  crouch?: number;
+  strafe?: number;
+  spread?: number;
+  grounded?: boolean;
+  verticalVelocity?: number;
   health: number;
   maxHealth: number;
   dead: boolean;
@@ -80,7 +88,10 @@ export interface LanShotEvent {
   shooterId: string;
   from: Vec3;
   to: Vec3;
+  normal?: Vec3;
+  surface?: "concrete" | "metal";
   impactKind?: "world" | "character";
+  hitRegion?: HitRegion;
 }
 
 export interface LanKillEvent {

@@ -9,6 +9,9 @@ export interface PlayerCommand {
   jumpRequested: boolean;
   /** Continuous state of the fire control, needed by auto fire mode. */
   fireHeld: boolean;
+  aimHeld: boolean;
+  sprintHeld: boolean;
+  crouchHeld: boolean;
   reloadRequested: boolean;
   switchFireModeRequested: boolean;
 }
@@ -21,6 +24,9 @@ export function emptyPlayerCommand(): PlayerCommand {
     pitchDelta: 0,
     jumpRequested: false,
     fireHeld: false,
+    aimHeld: false,
+    sprintHeld: false,
+    crouchHeld: false,
     reloadRequested: false,
     switchFireModeRequested: false,
   };

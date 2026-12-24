@@ -1,10 +1,11 @@
 import { InputManager } from "../input/InputManager";
-import type { PlayerCommand } from "../core/simulation/commands/PlayerCommand";
+import { effectiveSpread } from "../core/entities/weapons/Handling";
 import { emptyPlayerCommand } from "../core/simulation/commands/PlayerCommand";
 import type { SimulationWorld } from "../core/simulation/SimulationWorld";
 import { getWeaponConfig } from "../data/weapons/weaponTypes";
 import { createImportedLevel, getSelectableLevels, type SelectableLevel } from "../data/levels/LevelRegistry";
-import { createDefaultSessionDefinition, type GameSessionDefinition } from "../data/session/GameSessionDefinition";
+import { createDefaultSessionDefinition, createSoloSessionDefinition, type GameSessionDefinition } from "../data/session/GameSessionDefinition";
+import { SoloMatch, type SoloMatchRules } from "../core/gamemode/SoloMatch";
 import { AuthService } from "../firebase/AuthService";
 import { getFirebaseConfig } from "../firebase/FirebaseApp";
 import { ProfileService } from "../firebase/ProfileService";
@@ -47,7 +48,8 @@ export class Game {
   private simulation: SimulationWorld | null = null;
   private mode: GameModeState = "mainMenu";
   private readonly scores = new Map<string, ScoreboardRow>();
-  private readonly pendingRespawns = new Set<string>();
+  private readonly pendingRespawns = new Map<string, number>();
+  private soloMatch: SoloMatch | null = null;
   private scoreUnsubscribers: Array<() => void> = [];
   private playerSession: PlayerSession = createGuestSession();
   private playerProfile: PlayerProfile | null = null;
@@ -115,7 +117,7 @@ export class Game {
 
   private wireUI(): void {
     this.ui.setMainMenuActions({
-      onStartGame: () => void this.startGame(this.createMenuSessionDefinition()),
+      onStartGame: (rules) => void this.startGame(this.createMenuSessionDefinition(rules)),
       onSelectLevel: (levelId) => this.selectMenuLevel(levelId),
       onImportLevel: (json, fileName) => this.importMenuLevel(json, fileName),
       onSignInGoogle: () => void this.signInGoogle(),
@@ -157,37 +159,33 @@ export class Game {
 
     this.ui.matchFlowOverlay.onVoteRematch = () => this.onlineClient.voteRematch();
     this.ui.matchFlowOverlay.onReturnToLobby = () => this.onlineClient.returnToLobby();
+    this.ui.soloResults.onReplay = () => void this.restartGame();
+    this.ui.soloResults.onMenu = () => this.showMainMenu();
   }
 
   private async startGame(definition: GameSessionDefinition): Promise<void> {
     this.levelEditor.hide();
     this.setMode("loading");
-    this.renderWorld.loadMap(definition.map);
-    this.simulation = await this.sessions.start(definition, this.renderWorld.hitscan);
-    await this.renderWorld.bindSimulation(this.simulation);
-    this.bindDeathmatch(this.simulation);
-    this.setMode("playing");
+    try {
+      this.renderWorld.loadMap(definition.map);
+      this.simulation = await this.sessions.start(definition, this.renderWorld.hitscan);
+      await this.renderWorld.bindSimulation(this.simulation);
+      this.bindDeathmatch(this.simulation);
+      this.setMode("playing");
+    } catch (error) {
+      this.showMainMenu();
+      this.ui.mainMenu.setStatus(error instanceof Error ? `Could not start match: ${error.message}` : "Could not start match.");
+    }
   }
 
   private async restartGame(): Promise<void> {
-    const restarted = await this.sessions.restart(this.renderWorld.hitscan);
-    if (!restarted || !this.sessions.definition) {
-      await this.startGame(createDefaultSessionDefinition());
-      return;
-    }
-
-    this.levelEditor.hide();
-    this.setMode("loading");
-    this.renderWorld.loadMap(this.sessions.definition.map);
-    this.simulation = restarted;
-    await this.renderWorld.bindSimulation(this.simulation);
-    this.bindDeathmatch(this.simulation);
-    this.setMode("playing");
+    await this.startGame(this.sessions.definition ?? createDefaultSessionDefinition());
   }
 
   private resumeGame(): void {
-    if (!this.simulation) return;
-    this.setMode("playing");
+    if (!this.simulation && !this.onlineLatestSnapshot) return;
+    if (this.onlineLatestSnapshot) this.renderWorld.resetPlayerMotion();
+    this.setMode(this.onlineLocalDead ? "dead" : "playing");
   }
 
   private showMainMenu(): void {
@@ -212,7 +210,8 @@ export class Game {
 
   private setMode(mode: GameModeState): void {
     this.mode = mode;
-    this.ui.showMode(mode);
+    this.renderWorld.setAudioActive(mode === "playing" || mode === "dead");
+    this.ui.showMode(mode, !!this.onlineLatestSnapshot);
     this.inputManager.setPointerLockEnabled(mode === "playing");
     if (mode !== "playing") document.exitPointerLock();
   }
@@ -226,6 +225,7 @@ export class Game {
     frameDelta: number,
     stepFixed: (step: (fixedDt: number) => void) => void,
   ): void => {
+    this.ui.hud.updateFeedback();
     if (this.mode === "editing") {
       this.levelEditor.update(frameDelta);
       this.renderWorld.render();
@@ -233,15 +233,33 @@ export class Game {
     }
 
     const simulation = this.simulation;
+    if (simulation && (this.mode === "playing" || this.mode === "dead")) {
+      this.soloMatch?.update(frameDelta);
+      if (this.soloMatch?.finished) {
+        this.finishSoloMatch();
+        this.renderWorld.render();
+        return;
+      }
+      for (const [id, remaining] of this.pendingRespawns) {
+        const next = remaining - frameDelta;
+        if (next <= 0) {
+          simulation.respawnCharacter(id);
+          this.pendingRespawns.delete(id);
+          if (id === simulation.player.id && this.mode === "dead") this.setMode("playing");
+        } else {
+          this.pendingRespawns.set(id, next);
+          if (id === simulation.player.id) this.ui.deathScreen.setRespawnCountdown(next);
+        }
+      }
+    }
     if (this.onlineLatestSnapshot && (this.mode === "playing" || this.mode === "dead")) {
       const command = this.mode === "playing" ? this.inputManager.consumeCommand() : emptyPlayerCommand();
       if (this.mode === "playing") this.onlineClient.sendInput(command);
 
       const localPlayer = this.onlineLatestSnapshot.players.find((player) => player.id === this.onlineClient.selfId);
       const renderSnapshot = this.onlineSnapshotBuffer.sample() ?? this.onlineLatestSnapshot;
-      const renderLocalPlayer = renderSnapshot.players.find((player) => player.id === this.onlineClient.selfId) ?? localPlayer;
-      if (localPlayer && renderLocalPlayer) {
-        this.renderWorld.updateNetwork(frameDelta, renderLocalPlayer, renderSnapshot, command.yawDelta, command.pitchDelta);
+      if (localPlayer) {
+        this.renderWorld.updateNetwork(frameDelta, localPlayer, renderSnapshot, command.yawDelta, command.pitchDelta);
         this.updateOnlineHUD(localPlayer);
         this.updateOnlineScoreboard(this.onlineLatestSnapshot);
         this.updateOnlineDeathState(localPlayer);
@@ -251,19 +269,27 @@ export class Game {
     }
 
     if (simulation && this.mode === "playing") {
-      const command = simulation.player.health > 0 ? this.inputManager.consumeCommand() : emptyPlayerCommand();
-      const commandsByEntityId = new Map<string, PlayerCommand>([[simulation.player.id, command]]);
-      stepFixed((fixedDt) => simulation.update(fixedDt, commandsByEntityId));
-
-      this.renderWorld.update(frameDelta, simulation, command.yawDelta, command.pitchDelta);
+      // Drain button edges and mouse deltas only once, even on catch-up frames.
+      let yawDelta = 0, pitchDelta = 0;
+      stepFixed((fixedDt) => {
+        if (this.soloMatch?.finished || simulation.player.health <= 0) return;
+        const command = this.inputManager.consumeCommand();
+        yawDelta += command.yawDelta;
+        pitchDelta += command.pitchDelta;
+        simulation.update(fixedDt, new Map([[simulation.player.id, command]]));
+      });
+      const pending = this.inputManager.pendingLook;
+      this.renderWorld.update(frameDelta, simulation, yawDelta, pitchDelta, pending.yaw, pending.pitch);
       this.updateHUD(simulation);
 
-      if (simulation.player.health <= 0) {
+      if (this.soloMatch?.finished) {
+        this.finishSoloMatch();
+      } else if (simulation.player.health <= 0) {
         this.scheduleRespawn(simulation.player.id);
         this.ui.deathScreen.setRespawnCountdown(RESPAWN_SECONDS);
         this.setMode("dead");
       }
-    } else if (simulation) {
+    } else if (simulation && this.mode === "dead") {
       this.renderWorld.update(frameDelta, simulation, 0, 0);
       this.updateHUD(simulation);
     }
@@ -272,6 +298,7 @@ export class Game {
   };
 
   private updateHUD(simulation: SimulationWorld): void {
+    if (this.soloMatch) this.ui.hud.setMatchStatus(this.soloMatch.kills, this.soloMatch.rules.scoreLimit, this.soloMatch.remaining);
     const player = simulation.player;
     const weapon = player.currentWeapon;
     const config = getWeaponConfig(weapon.configId);
@@ -280,12 +307,14 @@ export class Game {
     this.ui.hud.setHealth(player.health, player.maxHealth);
 
     const spreadRange = config.maxSpread - config.baseSpread;
-    const spreadFraction = spreadRange > 0 ? (weapon.currentSpread - config.baseSpread) / spreadRange : 0;
-    this.ui.hud.setCrosshairSpread(spreadFraction);
+    const spreadFraction = spreadRange > 0 ? (effectiveSpread(player) - config.baseSpread) / spreadRange : 0;
+    this.ui.hud.setCrosshairSpread(spreadFraction, player.aim, player.sprint, weapon.reloadTimer > 0);
   }
 
   private bindDeathmatch(simulation: SimulationWorld): void {
     this.clearDeathmatchBindings();
+    const rules = this.sessions.definition?.soloRules;
+    this.soloMatch = rules ? new SoloMatch(rules) : null;
     this.scores.clear();
     this.pendingRespawns.clear();
 
@@ -309,11 +338,28 @@ export class Game {
     }
 
     this.scoreUnsubscribers = [
-      simulation.events.on("characterKilled", ({ killerId, victimId }) => {
+      simulation.events.on("weaponFired", ({ entityId }) => {
+        if (entityId === simulation.player.id && this.soloMatch) this.soloMatch.shots++;
+      }),
+      simulation.events.on("weaponHit", ({ shooterId, hitEntityId, hitRegion }) => {
+        if (shooterId === simulation.player.id && hitEntityId && hitEntityId !== shooterId) {
+          this.ui.hud.showHit(false, hitRegion === "head");
+          if (this.soloMatch) this.soloMatch.hits++;
+        }
+      }),
+      simulation.events.on("characterKilled", ({ killerId, victimId, hitRegion }) => {
+        if (this.soloMatch?.finished) return;
         const killer = this.scores.get(killerId);
         const victim = this.scores.get(victimId);
         if (killer && killerId !== victimId) killer.kills += 1;
         if (victim) victim.deaths += 1;
+        const localKill = killerId === simulation.player.id && killerId !== victimId;
+        this.ui.hud.addElimination(killer?.name ?? killerId, victim?.name ?? victimId, localKill);
+        if (localKill) {
+          this.ui.hud.showHit(true, hitRegion === "head");
+          this.soloMatch?.recordKill();
+        }
+        if (victimId === simulation.player.id && this.soloMatch) this.soloMatch.deaths++;
         this.scheduleRespawn(victimId);
         this.updateScoreboard();
       }),
@@ -429,20 +475,32 @@ export class Game {
   }
 
   private async applyOnlineSnapshot(snapshot: LanMatchSnapshot): Promise<void> {
+    if (this.onlineLatestSnapshot && snapshot.serverTime <= this.onlineLatestSnapshot.serverTime) return;
     this.onlineLatestSnapshot = snapshot;
     this.onlineSnapshotBuffer.push(snapshot);
+    if (this.mode === "paused") return;
+    const localShots = snapshot.shots.filter((shot) => shot.shooterId === this.onlineClient.selfId && shot.impactKind === "character");
+    if (localShots.length > 0) {
+      const elimination = snapshot.kills.some((kill) => kill.killerId === this.onlineClient.selfId);
+      this.ui.hud.showHit(elimination, localShots.some((shot) => shot.hitRegion === "head"));
+    }
     const localPlayer = snapshot.players.find((player) => player.id === this.onlineClient.selfId);
     if (!localPlayer) return;
+    let binding: Promise<void> | undefined;
     if (this.onlineWeaponConfigId !== localPlayer.weapon.configId) {
       this.onlineWeaponConfigId = localPlayer.weapon.configId;
-      await this.renderWorld.bindNetworkWeapon(localPlayer.weapon.configId);
+      binding = this.renderWorld.bindNetworkWeapon(localPlayer.weapon.configId);
     }
+    this.renderWorld.playNetworkShots(localPlayer, snapshot.shots);
+    await binding;
   }
 
   private updateOnlineHUD(player: LanCharacterSnapshot): void {
     this.ui.hud.setAmmoStatus(player.weapon.fireModeKind, player.weapon.ammoInMag, player.weapon.ammoReserve, player.weapon.reloadTimer > 0);
     this.ui.hud.setHealth(player.health, player.maxHealth);
-    this.ui.hud.setCrosshairSpread(0);
+    const config = getWeaponConfig(player.weapon.configId);
+    const bloom = ((player.spread ?? config.baseSpread) - config.baseSpread) / Math.max(.001, config.maxSpread - config.baseSpread);
+    this.ui.hud.setCrosshairSpread(bloom, player.aim, player.sprint, player.weapon.reloadTimer > 0);
   }
 
   private updateOnlineScoreboard(snapshot: LanMatchSnapshot): void {
@@ -516,8 +574,8 @@ export class Game {
     }
   }
 
-  private createMenuSessionDefinition(): GameSessionDefinition {
-    return createDefaultSessionDefinition(this.selectedMenuLevel().map);
+  private createMenuSessionDefinition(rules: SoloMatchRules): GameSessionDefinition {
+    return createSoloSessionDefinition(this.selectedMenuLevel().map, rules);
   }
 
   private selectMenuLevel(levelId: string): void {
@@ -536,6 +594,7 @@ export class Game {
       id: level.id,
       name: level.name,
       source: level.source,
+      map: level.map,
     })), this.selectedLevelId);
   }
 
@@ -548,6 +607,8 @@ export class Game {
   }
 
   private clearDeathmatchBindings(): void {
+    this.soloMatch = null;
+    this.ui.hud.resetCombat();
     for (const unsubscribe of this.scoreUnsubscribers) unsubscribe();
     this.scoreUnsubscribers = [];
     this.pendingRespawns.clear();
@@ -569,13 +630,15 @@ export class Game {
   private scheduleRespawn(entityId: string): void {
     const simulation = this.simulation;
     if (!simulation || this.pendingRespawns.has(entityId)) return;
-    this.pendingRespawns.add(entityId);
-    window.setTimeout(() => {
-      if (this.simulation !== simulation) return;
-      simulation.respawnCharacter(entityId);
-      this.pendingRespawns.delete(entityId);
-      if (entityId === simulation.player.id && this.mode === "dead") this.setMode("playing");
-    }, RESPAWN_SECONDS * 1000);
+    this.pendingRespawns.set(entityId, RESPAWN_SECONDS);
+  }
+
+  private finishSoloMatch(): void {
+    if (!this.soloMatch) return;
+    this.pendingRespawns.clear();
+    this.setMode("results");
+    this.scoreboard.setVisible(false);
+    this.ui.soloResults.show(this.soloMatch);
   }
 
   private updateScoreboard(): void {
@@ -591,7 +654,9 @@ export class Game {
     }
     if (event.code !== "Escape" || this.ui.settingsVisible) return;
     if (this.mode === "playing") {
+      if (!this.simulation && !this.onlineLatestSnapshot) return;
       event.preventDefault();
+      if (this.onlineLatestSnapshot) this.onlineClient.sendInput(emptyPlayerCommand());
       this.setMode("paused");
     } else if (this.mode === "paused") {
       event.preventDefault();

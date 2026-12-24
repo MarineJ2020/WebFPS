@@ -56,6 +56,36 @@ describe("LanRoomManager", () => {
 });
 
 describe("LanMatchSimulation", () => {
+  it("uses head, torso, and limb damage in authoritative multiplayer snapshots", () => {
+    const map: MapDefinition = {
+      volumes: [], navMeshRegions: [],
+      spawnPoints: {
+        player: { x: 0, y: .1, z: 0 }, ai: [],
+        points: [
+          { kind: "player", team: "A", position: { x: 0, y: .1, z: 0 } },
+          { kind: "player", team: "B", position: { x: 0, y: .1, z: -5 } },
+        ],
+      },
+    };
+    const simulation = new LanMatchSimulation("regions", [
+      { id: "attacker", name: "Attacker", team: "A", isHost: true, connected: true },
+      { id: "target", name: "Target", team: "B", isHost: false, connected: true },
+    ], map, () => .5);
+    const now = performance.now() / 1000;
+    simulation.update(0, now + 16);
+    simulation.update(0, now + 22);
+    const fire = (pitchDelta: number, time: number, yawDelta = 0) => {
+      simulation.setInput("attacker", { ...emptyPlayerCommand(), pitchDelta, yawDelta, fireHeld: true });
+      simulation.update(.2, now + time);
+      const snapshot = simulation.snapshot(now + time);
+      return { health: snapshot.players.find(player => player.id === "target")!.health, shot: snapshot.shots.find(shot => shot.shooterId === "attacker") };
+    };
+    expect(fire(0, 22.2)).toMatchObject({ health: 60, shot: { hitRegion: "head", impactKind: "character" } });
+    expect(fire(-.1, 22.4)).toMatchObject({ health: 40, shot: { hitRegion: "torso", impactKind: "character" } });
+    // Aim into the left shin, away from the gap between legs.
+    expect(fire(-.14, 22.6, .023)).toMatchObject({ health: 25, shot: { hitRegion: "limb", impactKind: "character" } });
+  });
+
   it("uses team player spawns in the first authoritative snapshot", () => {
     const simulation = new LanMatchSimulation("room-1", [
       { id: "p1", name: "Alice", team: "A", isHost: true, connected: true },

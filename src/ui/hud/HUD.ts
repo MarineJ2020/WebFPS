@@ -4,8 +4,20 @@ const CROSSHAIR_MIN_GAP = 4;
 const CROSSHAIR_MAX_GAP = 16;
 
 export class HUD {
+  private readonly crosshair = document.createElement("div");
+  private readonly hitMarker = document.createElement("div");
+  private readonly hitCaption = document.createElement("div");
+  private readonly damageOverlay = document.createElement("div");
+  private readonly feed = document.createElement("div");
+  private readonly matchStatus = document.createElement("div");
+  private hitUntil = 0;
+  private damageUntil = 0;
+  private lastMaxHealth = 0;
+  private lastHealth: number | null = null;
+  private feedEntries: { element: HTMLDivElement; until: number }[] = [];
   private readonly root: HTMLDivElement;
   private readonly fireModeText: HTMLDivElement;
+  private lastAmmo = "";
   private readonly ammoValue: HTMLDivElement;
   private readonly ammoState: HTMLDivElement;
   private readonly healthValue: HTMLDivElement;
@@ -16,6 +28,13 @@ export class HUD {
     this.root = document.createElement("div");
     this.root.className = "hud-root";
     container.appendChild(this.root);
+    this.hitMarker.className = "combat-hit-marker";
+    this.hitMarker.textContent = "×";
+    this.damageOverlay.className = "combat-damage";
+    this.feed.className = "combat-feed";
+    this.matchStatus.className = "solo-match-status";
+    this.hitCaption.className = "combat-hit-caption";
+    this.root.append(this.damageOverlay, this.hitMarker, this.hitCaption, this.feed, this.matchStatus);
 
     // Bottom-left: health.
     const healthCorner = document.createElement("div");
@@ -56,7 +75,7 @@ export class HUD {
     this.ammoState.className = "hud-ammo-state";
     ammoCorner.appendChild(this.ammoState);
 
-    const crosshairRoot = document.createElement("div");
+    const crosshairRoot = this.crosshair;
     Object.assign(crosshairRoot.style, {
       position: "absolute",
       left: "50%",
@@ -112,12 +131,20 @@ export class HUD {
   }
 
   setAmmoStatus(fireModeKind: string, ammoInMag: number, ammoReserve: number, reloading: boolean): void {
+    const state = fireModeKind + "/" + ammoInMag + "/" + ammoReserve + "/" + reloading;
+    if (state === this.lastAmmo) return;
+    this.lastAmmo = state;
     this.fireModeText.textContent = fireModeKind;
     this.ammoValue.innerHTML = `${ammoInMag} <small>/ ${ammoReserve}</small>`;
-    this.ammoState.textContent = reloading ? "Reloading" : "";
+    this.ammoState.textContent = reloading ? "Reloading…" : ammoInMag === 0 ? "Magazine empty" : ammoInMag <= 5 ? "Low ammunition" : "";
+    this.ammoValue.classList.toggle("ammo-low", ammoInMag <= 5);
   }
 
   setHealth(current: number, max: number): void {
+    if (current === this.lastHealth && max === this.lastMaxHealth) return;
+    this.lastMaxHealth = max;
+    if (this.lastHealth !== null && current < this.lastHealth) this.damageUntil = performance.now() + 350;
+    this.lastHealth = current;
     const fraction = max > 0 ? Math.max(0, Math.min(1, current / max)) : 0;
     this.healthValue.textContent = String(Math.ceil(current));
     this.healthBarFill.style.width = `${fraction * 100}%`;
@@ -125,8 +152,56 @@ export class HUD {
       fraction > 0.5 ? "var(--ui-ok)" : fraction > 0.25 ? "var(--ui-warn)" : "var(--ui-danger)";
   }
 
+  resetCombat(): void {
+    this.lastHealth = null;
+    this.hitUntil = 0;
+    this.damageUntil = 0;
+    this.feedEntries = [];
+    this.feed.replaceChildren();
+    this.matchStatus.textContent = "";
+    this.updateFeedback();
+  }
+
+  showHit(elimination = false, headshot = false): void {
+    // A fatal hit also emits weaponHit after characterKilled; preserve the kill marker.
+    if (!elimination && this.hitMarker.classList.contains("is-elimination") && performance.now() < this.hitUntil) return;
+    this.hitMarker.classList.toggle("is-elimination", elimination);
+    this.hitMarker.classList.toggle("is-headshot", headshot);
+    this.hitCaption.textContent = headshot ? "HEADSHOT" : "";
+    this.hitUntil = performance.now() + (elimination ? 550 : 180);
+  }
+
+  addElimination(killer: string, victim: string, localKill: boolean): void {
+    const entry = document.createElement("div");
+    entry.className = localKill ? "feed-local" : "";
+    entry.textContent = `${killer}  ›  ${victim}`;
+    this.feed.append(entry);
+    this.feedEntries.push({ element: entry, until: performance.now() + 4500 });
+    if (this.feedEntries.length > 4) this.feedEntries.shift()?.element.remove();
+  }
+
+  setMatchStatus(kills: number, target: number, remaining: number): void {
+    const seconds = Math.ceil(remaining);
+    const text = `SOLO SKIRMISH  /  ${kills} : ${target}   ·   ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    if (this.matchStatus.textContent !== text) this.matchStatus.textContent = text;
+    this.matchStatus.classList.toggle("time-low", seconds <= 30);
+  }
+
+  updateFeedback(): void {
+    const now = performance.now();
+    this.hitMarker.style.opacity = now < this.hitUntil ? "1" : "0";
+    this.hitCaption.style.opacity = now < this.hitUntil ? "1" : "0";
+    this.damageOverlay.style.opacity = now < this.damageUntil ? "1" : "0";
+    this.feedEntries = this.feedEntries.filter(entry => {
+      if (entry.until > now) return true;
+      entry.element.remove();
+      return false;
+    });
+  }
+
   /** `spreadFraction` is 0 (resting/base spread) to 1 (max bloom); widens the crosshair gap to match. */
-  setCrosshairSpread(spreadFraction: number): void {
+  setCrosshairSpread(spreadFraction: number, aim = 0, sprint = 0, reloading = false): void {
+    this.crosshair.style.opacity = reloading ? "0" : String(Math.max(0, 1 - aim * 1.25 - sprint * 1.6));
     const clamped = Math.max(0, Math.min(1, spreadFraction));
     const gap = CROSSHAIR_MIN_GAP + clamped * (CROSSHAIR_MAX_GAP - CROSSHAIR_MIN_GAP);
     this.crosshairLines.top.style.top = `${-gap - CROSSHAIR_LINE_LENGTH}px`;

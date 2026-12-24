@@ -1,76 +1,29 @@
-const BASE_PATH = "/Sound/Gun/AutoRifle/";
+export const RIFLE_CLIPS = {
+  shoot: "Shoot.wav",
+  clipOut: "clipout.wav",
+  clipIn: "clipin.wav",
+  slideBack: "slideback.wav",
+} as const;
 
-const CLIPS = {
-  shoot: BASE_PATH + "Shoot.wav",
-  clipOut: BASE_PATH + "clipout.wav",
-  clipIn: BASE_PATH + "clipin.wav",
-  slideBack: BASE_PATH + "slideback.wav",
-};
+// Track animation time rather than scheduling wall-clock timers through pause and respawn.
+export class ReloadCues {
+  private elapsed = 0;
+  private cues: { time: number; sound: keyof typeof RIFLE_CLIPS }[] = [];
 
-const SHOOT_VOLUME = 0.5;
-const RELOAD_VOLUME = 0.6;
-
-// --- Individually tunable timing, edit directly here ---
-// Fractions of the reload animation's duration at which each mechanical sound lands - there's no
-// per-frame event data from the source asset, so these are estimates (mag drops near the start,
-// new mag seats partway through, and only an empty reload racks the slide near the end).
-const TACTICAL_CLIP_IN_FRACTION = 0.55;
-const EMPTY_CLIP_IN_FRACTION = 0.4;
-const EMPTY_SLIDE_BACK_FRACTION = 0.85;
-
-// Per-sound fine adjustment in seconds - negative plays it earlier, positive later. Nudge these
-// individually while testing instead of the fractions above, which set the rough position.
-const SHOOT_OFFSET_SECONDS = 0;
-const CLIP_OUT_OFFSET_SECONDS = 0.5;
-const CLIP_IN_OFFSET_SECONDS = 0;
-const SLIDE_BACK_OFFSET_SECONDS = -0.35;
-
-// Randomizes the shoot sound's playback rate by up to this much each side, so rapid fire doesn't
-// sound like the exact same sample looping.
-const SHOOT_PITCH_RANDOMNESS = 0.1;
-
-function playSound(url: string, volume: number, playbackRate = 1): void {
-  const audio = new Audio(url);
-  audio.volume = volume;
-  audio.playbackRate = playbackRate;
-  void audio.play().catch(() => {});
-}
-
-/** Fire-and-forget weapon SFX, including a rough mechanical sequence timed against reload duration. */
-export class WeaponSounds {
-  private reloadTimers: number[] = [];
-
-  playFire(): void {
-    const pitch = 1 + (Math.random() * 2 - 1) * SHOOT_PITCH_RANDOMNESS;
-    this.scheduleAfter(SHOOT_OFFSET_SECONDS, () => playSound(CLIPS.shoot, SHOOT_VOLUME, pitch));
+  start(empty: boolean, duration: number, elapsed = 0): void {
+    this.elapsed = elapsed;
+    this.cues = [
+      { time: .5, sound: "clipOut" },
+      { time: duration * (empty ? .4 : .55), sound: "clipIn" },
+    ];
+    if (empty) this.cues.push({ time: duration * .85 - .35, sound: "slideBack" });
+    this.cues = this.cues.filter(cue => cue.time > elapsed);
   }
 
-  playReload(isEmpty: boolean, durationSeconds: number): void {
-    this.clearReloadTimers();
-    this.scheduleAfter(CLIP_OUT_OFFSET_SECONDS, () => playSound(CLIPS.clipOut, RELOAD_VOLUME));
-
-    const clipInFraction = isEmpty ? EMPTY_CLIP_IN_FRACTION : TACTICAL_CLIP_IN_FRACTION;
-    this.scheduleAfter(durationSeconds * clipInFraction + CLIP_IN_OFFSET_SECONDS, () =>
-      playSound(CLIPS.clipIn, RELOAD_VOLUME),
-    );
-
-    if (isEmpty) {
-      this.scheduleAfter(durationSeconds * EMPTY_SLIDE_BACK_FRACTION + SLIDE_BACK_OFFSET_SECONDS, () =>
-        playSound(CLIPS.slideBack, RELOAD_VOLUME),
-      );
-    }
+  advance(dt: number, play: (sound: keyof typeof RIFLE_CLIPS) => void): void {
+    this.elapsed += dt;
+    while (this.cues.length && this.cues[0].time <= this.elapsed) play(this.cues.shift()!.sound);
   }
 
-  dispose(): void {
-    this.clearReloadTimers();
-  }
-
-  private scheduleAfter(seconds: number, fire: () => void): void {
-    this.reloadTimers.push(window.setTimeout(fire, Math.max(0, seconds) * 1000));
-  }
-
-  private clearReloadTimers(): void {
-    for (const id of this.reloadTimers) window.clearTimeout(id);
-    this.reloadTimers = [];
-  }
+  clear(): void { this.cues.length = 0; }
 }

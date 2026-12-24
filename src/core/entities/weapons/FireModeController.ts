@@ -21,6 +21,7 @@ export function updateFireMode(
 ): FireModeUpdateResult {
   const mode = config.fireModes[weapon.currentFireModeIndex];
   weapon.cooldownTimer = Math.max(0, weapon.cooldownTimer - input.dt);
+  if (weapon.cooldownTimer < 1e-8) weapon.cooldownTimer = 0;
 
   const canFire = weapon.ammoInMag > 0 && weapon.reloadTimer <= 0;
   const shotInterval = 1 / mode.fireRate;

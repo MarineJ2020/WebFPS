@@ -15,7 +15,7 @@ import {
   AI_SEARCH_DURATION_SECONDS,
   AI_VIEW_RANGE,
 } from "../../entities/AICharacter";
-import { PLAYER_EYE_HEIGHT } from "../../entities/Player";
+import { eyeHeight } from "../../entities/Player";
 import { getWeaponConfig } from "../../../data/weapons/weaponTypes";
 import { CHARACTER_HITBOX_HEIGHT_FRACTION } from "../../../config/constants";
 
@@ -28,7 +28,7 @@ export function botCanSeePlayer(bot: AICharacter, ctx: BotContext): boolean {
     eyePosition(bot),
     bot.yaw,
     ctx.player.position,
-    PLAYER_EYE_HEIGHT,
+    eyeHeight(ctx.player.crouch),
     { viewRange: AI_VIEW_RANGE, fovHalfAngleRadians: AI_FOV_HALF_ANGLE, eyeHeight: AI_EYE_HEIGHT },
     ctx.hitscan,
   );
@@ -134,11 +134,10 @@ const AttackState: BotState = {
   },
   execute(bot, ctx, dt) {
     const target = ctx.player.position;
-    // Aim at the same height used for the player's hitbox sphere (SimulationWorld), not the
-    // full eye height - otherwise the bot consistently aims over the top of the hittable sphere.
+    // Track center mass through the stance transition.
     ctx.faceTowards(bot, {
       x: target.x,
-      y: target.y + PLAYER_EYE_HEIGHT * CHARACTER_HITBOX_HEIGHT_FRACTION,
+      y: target.y + eyeHeight(ctx.player.crouch) * CHARACTER_HITBOX_HEIGHT_FRACTION,
       z: target.z,
     });
 

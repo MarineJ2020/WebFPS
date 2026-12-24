@@ -37,7 +37,8 @@ export class DeathScreen {
     this.menuButton.onclick = actions.onMainMenu;
   }
 
-  show(): void {
+  show(online = false): void {
+    this.restartButton.style.display = online ? "none" : "";
     this.root.style.display = "flex";
   }
 

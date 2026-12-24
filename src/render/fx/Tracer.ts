@@ -3,7 +3,7 @@ import type { Vec3 } from "../../core/entities/Entity";
 
 const MAX_TRACERS = 24;
 const TRACER_LIFETIME = 0.06;
-const TRACER_RADIUS = 0.012;
+const TRACER_RADIUS = .0028;
 const MIN_VISIBLE_LENGTH = 0.05;
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -51,6 +51,11 @@ export class Tracer {
         (tracer.mesh.material as THREE.MeshBasicMaterial).opacity = tracer.remaining / TRACER_LIFETIME;
       }
     }
+  }
+
+  clear(): void {
+    for (const { mesh } of this.active) mesh.visible = false;
+    this.active.length = 0;
   }
 
   private acquire(): THREE.Mesh {
